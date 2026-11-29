@@ -295,6 +295,7 @@ fn start_run(
         let local = Local {
             cards: cards.as_deref(),
             history: history.as_deref(),
+            artists: Some(&state.artists),
         };
         engine::run(&http, input, &settings, local, &cancel, &emit).await;
         lock(&state.runs).remove(&id);

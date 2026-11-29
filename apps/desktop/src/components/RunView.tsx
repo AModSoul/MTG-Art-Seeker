@@ -704,11 +704,24 @@ function SendRowToCardAnvil({ job }: { job: JobView }) {
   );
 }
 
-/** The places a larger copy of Scryfall's art can be looked for, by logo. */
+/** What MTGPics said of an artist's website: the site, `null` when it links
+ * none, or `undefined` until the run has looked it up. */
+type Website = string | null | undefined;
+
+/** A website's host, as its button names it: `sebmckinnon.com`. */
+function websiteHost(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return url;
+  }
+}
+
+/** The places a larger copy of a saved image's art can be looked for, by logo. */
 const SITES: {
   site: Site;
   icon: IconType;
-  tip: (file: SavedFile) => string;
+  tip: (file: SavedFile, website: Website) => string;
 }[] = [
   {
     site: "lens",
@@ -738,13 +751,24 @@ const SITES: {
   {
     site: "website",
     icon: LuGlobe,
-    tip: (file) => `Open ${file.artist}'s website`,
+    tip: (file, website) =>
+      website === null
+        ? `MTGPics lists no website for ${file.artist}`
+        : website
+          ? `Open ${file.artist}'s website (${websiteHost(website)})`
+          : `Open ${file.artist}'s website`,
   },
 ];
 
-/** Whether a saved image gets the buttons to look for a larger copy of its art. */
-function searchesForCopy(file: SavedFile, searchMtgpicsArt: boolean): boolean {
-  return file.source === "scryfall" || (file.source === "mtgpics" && searchMtgpicsArt);
+/** Whether `site` can't be opened for an artist: their website, when MTGPics
+ * links none. */
+function siteMissing(site: Site, website: Website): boolean {
+  return site === "website" && website === null;
+}
+
+/** What MTGPics said of a saved image's artist's website, as the run reports it. */
+function useWebsite(file: SavedFile): Website {
+  return useRun((state) => state.websites[file.artist]);
 }
 
 /** Whether a saved image gets a button to open the page it was found on. */
@@ -753,36 +777,31 @@ function opensPage(file: SavedFile): boolean {
 }
 
 /** What can be done with a saved image beyond showing it: look for a larger
- * copy of Scryfall's art, or open the page a found image came from. */
+ * copy of its art, and for one found on the web, open the page it came from. */
 function FileAction({ job, file }: { job: number; file: SavedFile }) {
-  const searchMtgpicsArt = useSettings((state) => state.settings?.searchMtgpicsArt ?? false);
-  if (searchesForCopy(file, searchMtgpicsArt)) {
-    return (
-      <>
-        <HStack gap="0" flexShrink="0" css={{ [NARROW]: { display: "none" } }}>
-          <SiteButtons job={job} file={file} />
-        </HStack>
-        <Box flexShrink="0" css={{ [WIDE]: { display: "none" } }}>
-          <SitesMenu job={job} file={file} />
-        </Box>
-      </>
-    );
-  }
-  if (opensPage(file)) {
-    return (
-      <Tooltip content="Open the page it came from">
-        <IconButton
-          size="2xs"
-          variant="ghost"
-          aria-label={`Open the page ${file.face}'s art came from`}
-          onClick={() => void openFoundPage(job, file.faceIndex)}
-        >
-          <LuExternalLink />
-        </IconButton>
-      </Tooltip>
-    );
-  }
-  return null;
+  return (
+    <>
+      <HStack gap="0" flexShrink="0" css={{ [NARROW]: { display: "none" } }}>
+        <SiteButtons job={job} file={file} />
+      </HStack>
+      <Box flexShrink="0" css={{ [WIDE]: { display: "none" } }}>
+        <SitesMenu job={job} file={file} />
+      </Box>
+      {opensPage(file) && (
+        <Tooltip content="Open the page it came from">
+          <IconButton
+            size="2xs"
+            variant="ghost"
+            flexShrink="0"
+            aria-label={`Open the page ${file.face}'s art came from`}
+            onClick={() => void openFoundPage(job, file.faceIndex)}
+          >
+            <LuExternalLink />
+          </IconButton>
+        </Tooltip>
+      )}
+    </>
+  );
 }
 
 /** An Image cell too narrow for the buttons that look for a larger copy on one
@@ -792,24 +811,40 @@ const WIDE = `@container (width >= ${INLINE_SEARCHES_WIDTH})`;
 
 /** A button for each place to look for a larger copy of a saved image's art. */
 function SiteButtons({ job, file }: { job: number; file: SavedFile }) {
-  return SITES.map(({ site, icon: Icon, tip }) => (
-    <Tooltip key={site} content={tip(file)}>
+  const website = useWebsite(file);
+  return SITES.map(({ site, icon: Icon, tip }) => {
+    const missing = siteMissing(site, website);
+    const button = (
       <IconButton
         size="2xs"
         variant="ghost"
-        aria-label={`${tip(file)}, for ${file.face}`}
+        aria-label={`${tip(file, website)}, for ${file.face}`}
+        disabled={missing}
         onClick={() => void findLargerCopy(job, file.faceIndex, site)}
       >
         {/* Simple Icons' logos are role="img"; the button's label names them. */}
         <Icon aria-hidden />
       </IconButton>
-    </Tooltip>
-  ));
+    );
+    return (
+      <Tooltip key={site} content={tip(file, website)}>
+        {/* A disabled button gets no pointer events, so its tooltip hangs on a span. */}
+        {missing ? (
+          <Box as="span" display="inline-flex">
+            {button}
+          </Box>
+        ) : (
+          button
+        )}
+      </Tooltip>
+    );
+  });
 }
 
 /** The places to look for a larger copy of a saved image's art, as a menu, for
  * a column too narrow for a button each. */
 function SitesMenu({ job, file }: { job: number; file: SavedFile }) {
+  const website = useWebsite(file);
   return (
     // Only mounted while open: a long list has a menu per image.
     <MenuRoot
@@ -832,9 +867,9 @@ function SitesMenu({ job, file }: { job: number; file: SavedFile }) {
       <MenuContent>
         <MenuItemGroup title="Look for a larger copy">
           {SITES.map(({ site, icon: Icon, tip }) => (
-            <MenuItem key={site} value={site}>
+            <MenuItem key={site} value={site} disabled={siteMissing(site, website)}>
               <Icon aria-hidden />
-              {tip(file)}
+              {tip(file, website)}
             </MenuItem>
           ))}
         </MenuItemGroup>

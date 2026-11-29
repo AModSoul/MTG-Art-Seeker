@@ -149,6 +149,7 @@ async fn run(args: Args) -> Result<ExitCode, String> {
     let local = Local {
         cards: cards.as_deref(),
         history: history.as_ref(),
+        ..Local::default()
     };
 
     let labels = std::sync::Mutex::new(std::collections::HashMap::<u32, String>::new());
@@ -222,6 +223,8 @@ fn report(event: RunEvent, labels: &std::sync::Mutex<std::collections::HashMap<u
             }
         }
         RunEvent::Error { message } => eprintln!("error: {message}"),
+        // The command line tool doesn't look websites up.
+        RunEvent::ArtistWebsite { .. } => {}
         RunEvent::Finished { summary } => {
             println!(
                 "\n{} cards in {:.1}s: {} done, {} partly done, {} failed, {} cancelled \

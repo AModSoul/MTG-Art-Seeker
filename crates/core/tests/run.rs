@@ -13,13 +13,14 @@ use mtg_art_core::{
     history::{FoundByHand, History},
     http::{Endpoints, Http, HttpConfig},
     known, manual,
+    mtgpics::Artists,
     scryfall::{search, SearchOptions, Unique},
-    settings::Settings,
+    settings::{Settings, SourceMode},
 };
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 use wiremock::{
-    matchers::{body_partial_json, header, method, path, query_param},
+    matchers::{body_partial_json, header, method, path, path_regex, query_param},
     Mock, MockServer, ResponseTemplate,
 };
 
@@ -520,6 +521,7 @@ async fn saves_art_from_where_it_was_found_before() {
     let local = Local {
         cards: None,
         history: Some(&history),
+        ..Local::default()
     };
     let out = tempfile::tempdir().unwrap();
     let list = || RunInput::List {
@@ -575,6 +577,7 @@ async fn finds_art_again_when_it_has_moved() {
     let local = Local {
         cards: None,
         history: Some(&history),
+        ..Local::default()
     };
     let input = RunInput::List {
         text: "Karn, Scion of Urza (DOM) 1".into(),
@@ -691,6 +694,7 @@ async fn looks_a_list_up_in_the_card_data_without_asking_scryfall() {
         Local {
             cards: Some(&cards),
             history: None,
+            ..Local::default()
         },
         &CancellationToken::new(),
         &emit,
@@ -987,6 +991,7 @@ async fn later_runs_save_the_users_copy_from_where_they_found_it() {
         Local {
             cards: None,
             history: Some(&history),
+            ..Local::default()
         },
         &CancellationToken::new(),
         &|event| events.lock().unwrap().push(event),
@@ -1040,6 +1045,7 @@ async fn forgets_the_users_copy_once_it_is_gone() {
         Local {
             cards: None,
             history: Some(&history),
+            ..Local::default()
         },
         &CancellationToken::new(),
         &|_| {},
@@ -1061,6 +1067,7 @@ async fn run_karn(servers: &Servers, history: &History, out: &Path) -> RunSummar
         Local {
             cards: None,
             history: Some(history),
+            ..Local::default()
         },
         &CancellationToken::new(),
         &|_| {},
@@ -1152,6 +1159,7 @@ async fn keeps_a_card_scan_a_card_scan_when_it_cant_be_checked_again() {
         Local {
             cards: None,
             history: Some(&history),
+            ..Local::default()
         },
         &CancellationToken::new(),
         &|event| events.lock().unwrap().push(event),
@@ -1732,6 +1740,7 @@ async fn later_runs_save_a_copy_the_user_found_of_a_split_card_saved_whole() {
         Local {
             cards: None,
             history: Some(&history),
+            ..Local::default()
         },
         &CancellationToken::new(),
         &|_| {},
@@ -1991,4 +2000,298 @@ async fn lists_precons_and_cuts_their_boxes_out_of_tcgplayers_photos() {
     let lists_before = servers.cdn.received_requests().await.unwrap().len();
     assert_eq!(again.search(&http, "", 100).await.unwrap().total, 12);
     assert_eq!(servers.cdn.received_requests().await.unwrap().len(), lists_before);
+}
+
+/// Runs to the end with `local`, returning every event.
+async fn run_events(http: &Http, input: RunInput, settings: &Settings, local: Local<'_>) -> Vec<RunEvent> {
+    let events = Mutex::new(Vec::new());
+    let emit = |event: RunEvent| events.lock().unwrap().push(event);
+    run(http, input, settings, local, &CancellationToken::new(), &emit).await;
+    let events = events.into_inner().unwrap();
+    assert!(matches!(events.last(), Some(RunEvent::Finished { .. })));
+    events
+}
+
+/// Every job's final status, by id.
+fn final_statuses(events: &[RunEvent]) -> Vec<(u32, JobStatus)> {
+    let mut finals: Vec<(u32, JobStatus)> = Vec::new();
+    for event in events {
+        if let RunEvent::Job { id, status } = event {
+            finals.retain(|(seen, _)| seen != id);
+            finals.push((*id, status.clone()));
+        }
+    }
+    finals.sort_by_key(|(id, _)| *id);
+    finals
+}
+
+fn full_card_settings(out: &Path, query: &str) -> Settings {
+    Settings {
+        full_card_for_matches: true,
+        full_card_query: query.into(),
+        ..settings(out)
+    }
+}
+
+/// A page of Scryfall search results holding `cards`.
+fn search_page(cards: Vec<Value>) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "object": "list", "total_cards": cards.len(), "has_more": false, "data": cards,
+    }))
+}
+
+#[tokio::test]
+async fn saves_the_full_card_of_cards_the_query_matches() {
+    let servers = Servers::start().await;
+    let out = tempfile::tempdir().unwrap();
+    Mock::given(method("POST"))
+        .and(path("/cards/collection"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [servers.card("Karn"), servers.card("Agadeem")], "not_found": [],
+        })))
+        .mount(&servers.scryfall)
+        .await;
+    // Both cards are asked about in one search; only Karn matches.
+    Mock::given(method("GET"))
+        .and(path("/cards/search"))
+        .and(query_param(
+            "q",
+            r#"(border:borderless) (set:dom cn:"1" or set:znr cn:"90")"#,
+        ))
+        .and(query_param("unique", "prints"))
+        .respond_with(search_page(vec![servers.card("Karn")]))
+        .expect(1)
+        .mount(&servers.scryfall)
+        .await;
+    // Karn's art isn't looked for on MTGPics.
+    Mock::given(method("GET"))
+        .and(path("/card"))
+        .and(query_param("ref", "dom001"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&servers.mtgpics)
+        .await;
+    servers.mtgpics_page("znr090", fixture("card_znr090.html")).await;
+    Servers::image(&servers.mtgpics, "/pics/art/znr/090.jpg", JPEG).await;
+    Mock::given(method("GET"))
+        .and(path_regex("^/png/"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(PNG.to_vec(), "image/png"))
+        .mount(&servers.cdn)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(JPEG.to_vec(), "image/jpeg"))
+        .mount(&servers.cdn)
+        .await;
+
+    let events = run_events(
+        &servers.http(),
+        RunInput::List {
+            text: "Karn, Scion of Urza (DOM) 1\nAgadeem's Awakening (ZNR) 90\n".into(),
+            folder: None,
+        },
+        &full_card_settings(out.path(), "border:borderless"),
+        Local::default(),
+    )
+    .await;
+    let finals = final_statuses(&events);
+    let JobStatus::Done { files, .. } = &finals[0].1 else {
+        panic!("{:?}", finals[0])
+    };
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].source, ArtSource::Scryfall);
+    assert!(files[0].whole_card);
+    assert_eq!(
+        relative(&files[0].path, out.path()),
+        "scryfall/Karn, Scion of Urza [DOM] {1}.png"
+    );
+    // The card the query doesn't match gets its art as usual.
+    let JobStatus::Done { files, .. } = &finals[1].1 else {
+        panic!("{:?}", finals[1])
+    };
+    assert_eq!(files[0].source, ArtSource::Mtgpics);
+    assert!(files.iter().all(|file| !file.whole_card));
+}
+
+#[tokio::test]
+async fn asks_about_a_card_a_misspelt_line_found_on_its_own() {
+    let servers = Servers::start().await;
+    let out = tempfile::tempdir().unwrap();
+    Mock::given(method("POST"))
+        .and(path("/cards/collection"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [], "not_found": [{ "name": "Karn Scion of Urza", "set": "dom" }],
+        })))
+        .mount(&servers.scryfall)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/cards/named"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(servers.card("Karn")))
+        .mount(&servers.scryfall)
+        .await;
+    // The line's name matches nothing: Scryfall says so with a 404.
+    Mock::given(method("GET"))
+        .and(path("/cards/search"))
+        .and(query_param("q", r#"(is:showcase) (!"Karn Scion of Urza")"#))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({ "object": "error" })))
+        .expect(1)
+        .mount(&servers.scryfall)
+        .await;
+    // The card it turned out to be is asked about by its set and number.
+    Mock::given(method("GET"))
+        .and(path("/cards/search"))
+        .and(query_param("q", r#"(is:showcase) (set:dom cn:"1")"#))
+        .respond_with(search_page(vec![servers.card("Karn")]))
+        .expect(1)
+        .mount(&servers.scryfall)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(PNG.to_vec(), "image/png"))
+        .mount(&servers.cdn)
+        .await;
+
+    let events = run_events(
+        &servers.http(),
+        RunInput::List {
+            text: "Karn Scion of Urza (DOM)\n".into(),
+            folder: None,
+        },
+        &full_card_settings(out.path(), "is:showcase"),
+        Local::default(),
+    )
+    .await;
+    let finals = final_statuses(&events);
+    let JobStatus::Done { files, .. } = &finals[0].1 else {
+        panic!("{:?}", finals[0])
+    };
+    assert!(files[0].whole_card);
+    assert_eq!(files[0].source, ArtSource::Scryfall);
+}
+
+#[tokio::test]
+async fn fails_each_card_once_scryfall_rejects_the_full_card_query() {
+    let servers = Servers::start().await;
+    let out = tempfile::tempdir().unwrap();
+    Mock::given(method("POST"))
+        .and(path("/cards/collection"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [servers.card("Karn"), servers.card("Agadeem")], "not_found": [],
+        })))
+        .mount(&servers.scryfall)
+        .await;
+    // Asked once: the cards after it fail with what Scryfall said.
+    Mock::given(method("GET"))
+        .and(path("/cards/search"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "object": "error", "code": "bad_request", "status": 400,
+            "details": "All of your terms were ignored.",
+        })))
+        .expect(1)
+        .mount(&servers.scryfall)
+        .await;
+
+    let events = run_events(
+        &servers.http(),
+        RunInput::List {
+            text: "Karn, Scion of Urza (DOM) 1\nAgadeem's Awakening (ZNR) 90\n".into(),
+            folder: None,
+        },
+        &full_card_settings(out.path(), "frobnicate:yes"),
+        Local::default(),
+    )
+    .await;
+    let finals = final_statuses(&events);
+    assert_eq!(finals.len(), 2);
+    for (_, status) in finals {
+        let JobStatus::Failed { error } = status else {
+            panic!("{status:?}")
+        };
+        assert!(
+            error.starts_with("Scryfall couldn't check the full-card query: ") && error.contains("ignored"),
+            "{error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn looks_up_each_artists_website_once_as_their_art_is_saved() {
+    let servers = Servers::start().await;
+    let out = tempfile::tempdir().unwrap();
+    Mock::given(method("POST"))
+        .and(path("/cards/collection"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [servers.card("Karn"), servers.card("Agadeem")], "not_found": [],
+        })))
+        .mount(&servers.scryfall)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(JPEG.to_vec(), "image/jpeg"))
+        .mount(&servers.cdn)
+        .await;
+    // Chase Stone's website is in the history; Dmitry Burmak is looked up,
+    // once for both of Agadeem's faces.
+    Mock::given(method("GET"))
+        .and(path("/illustrators"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(fixture("illustrators.html"), "text/html; charset=ISO-8859-1"),
+        )
+        .expect(1)
+        .mount(&servers.mtgpics)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/illus"))
+        .and(query_param("art", "841"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(fixture("illus_841.html"), "text/html; charset=ISO-8859-1"),
+        )
+        .expect(1)
+        .mount(&servers.mtgpics)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let history = History::open(&dir.path().join("history.sqlite")).unwrap();
+    history
+        .remember_artist_website("Chase Stone", Some("https://chasestone.example"))
+        .unwrap();
+    let artists = Artists::default();
+    let http = servers.http();
+    let input = || RunInput::List {
+        text: "Karn, Scion of Urza (DOM) 1\nAgadeem's Awakening (ZNR) 90\n".into(),
+        folder: None,
+    };
+    let scryfall_only = Settings {
+        sources: SourceMode::ScryfallOnly,
+        ..settings(out.path())
+    };
+
+    let events = run_events(
+        &http,
+        input(),
+        &scryfall_only,
+        Local {
+            history: Some(&history),
+            artists: Some(&artists),
+            ..Local::default()
+        },
+    )
+    .await;
+    let mut websites: Vec<(String, Option<String>)> = events
+        .iter()
+        .filter_map(|event| match event {
+            RunEvent::ArtistWebsite { artist, website } => Some((artist.clone(), website.clone())),
+            _ => None,
+        })
+        .collect();
+    websites.sort();
+    assert_eq!(
+        websites,
+        [
+            ("Chase Stone".to_owned(), Some("https://chasestone.example".to_owned())),
+            ("Dmitry Burmak".to_owned(), None),
+        ]
+    );
+
+    // Without MTGPics' list of artists, none is looked up.
+    let events = run_events(&http, input(), &scryfall_only, Local::default()).await;
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, RunEvent::ArtistWebsite { .. })));
 }

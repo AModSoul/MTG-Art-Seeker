@@ -20,13 +20,14 @@ use crate::{
     card::Card,
     carddb::{CardDb, NameQuery},
     decks::deck_cards,
-    faces::{plan_faces, whole_card, FacePlan},
+    faces::{plan_faces, whole_card, FacePlan, UNKNOWN_ARTIST},
+    full_card::FullCards,
     history::{History, Remembered},
     http::{Http, ImageKind},
     imagesize::{image_size, ImageSize},
     list::{parse_list, CardLine, SkippedLine},
-    manual::{refetch_found_copy, FoundCopyAt, Refetched, Site},
-    mtgpics::{self, MtgpicsArt},
+    manual::{self, refetch_found_copy, FoundCopyAt, Refetched, Site},
+    mtgpics::{self, Artists, MtgpicsArt},
     naming::{file_stem, sanitize, NameParts},
     presets::preset_names,
     scryfall::{self, Direction, Identifier, SearchOptions, Unique},
@@ -98,6 +99,11 @@ pub enum RunEvent {
     Job { id: u32, status: JobStatus },
     /// The run couldn't start: a search failed, say.
     Error { message: String },
+    /// The website MTGPics links for `artist`, as a saved file names them;
+    /// `null` when it links none. Sent once per artist, as their art is saved,
+    /// when the run was given MTGPics' list of artists ([`Local::artists`]).
+    /// An artist whose website couldn't be looked up gets none.
+    ArtistWebsite { artist: String, website: Option<String> },
     /// The run is over, cancelled or not. Always the last event.
     Finished { summary: RunSummary },
 }
@@ -187,9 +193,10 @@ pub struct SavedFile {
     /// [`FacePlan::is_split_half`]. Left out when it isn't.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub split_half: bool,
-    /// Whether this is an image of the whole card, frame and all, that the
-    /// user saved though the check said so ([`crate::manual::Doubt::CardScan`]).
-    /// Left out when it isn't.
+    /// Whether this is an image of the whole card, frame and all: one the
+    /// user saved though the check said so ([`crate::manual::Doubt::CardScan`]),
+    /// or Scryfall's full card scan of a card [`Settings::full_card_query`]
+    /// matches. Left out when it isn't.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub whole_card: bool,
     /// The address the image was downloaded from, when it can be downloaded
@@ -243,6 +250,8 @@ struct Context<'a> {
     cards: Option<&'a CardDb>,
     /// Where each printing's MTGPics art was found before.
     history: Option<&'a History>,
+    /// Which cards get Scryfall's full card scan, when the settings ask for it.
+    full_cards: Option<FullCards>,
     /// The folder art is saved under: the output folder, or a list's folder in it.
     output_dir: PathBuf,
     cache: mtgpics::Cache,
@@ -261,6 +270,9 @@ pub struct Local<'a> {
     /// The log of where each printing's MTGPics art was found, so it's saved
     /// from there next time rather than found again.
     pub history: Option<&'a History>,
+    /// MTGPics' list of artists, to look up the website of each artist whose
+    /// art is saved ([`RunEvent::ArtistWebsite`]). Without it, none is.
+    pub artists: Option<&'a Artists>,
 }
 
 /// Runs `input` to the end, or until `cancel` is cancelled, sending each change
@@ -332,36 +344,96 @@ pub async fn run(
         }
     }
 
+    // Which cards get the full card scan, asked of every card known now and
+    // every name still to look up, together. A search that fails isn't the
+    // end: what it didn't answer is asked card by card.
+    let full_cards = FullCards::from_settings(settings);
+    if let Some(full_cards) = &full_cards {
+        let mut cards = Vec::new();
+        let mut names = Vec::new();
+        for job in &jobs {
+            match &job.request {
+                Request::Card(card) | Request::Line { card: Some(card), .. } => cards.push(card),
+                Request::Line { line, card: None } => names.push(line.name.as_str()),
+            }
+        }
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {}
+            _ = full_cards.precheck(http, &cards, &names) => {}
+        }
+    }
+
     let context = Context {
         http,
         settings,
         cards: local.cards,
         history: local.history,
+        full_cards,
         output_dir,
         cache: mtgpics::Cache::default(),
         paths: PathReserver::default(),
         emit,
     };
-    let statuses = stream::iter(jobs)
-        .map(|job| {
-            let context = &context;
-            async move {
-                let id = job.id;
-                let status = tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => JobStatus::Cancelled,
-                    status = process(job, context) => status,
-                };
-                emit(RunEvent::Job {
-                    id,
-                    status: status.clone(),
-                });
-                status
+    let context = &context;
+    // Each artist whose art is saved, once, for their website to be looked up.
+    let (artists_found, mut artists_to_ask) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let asked = Mutex::new(HashSet::new());
+    let asked = &asked;
+    let jobs_done = async move {
+        let statuses = stream::iter(jobs)
+            .map(|job| {
+                let artists_found = &artists_found;
+                async move {
+                    let id = job.id;
+                    let status = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => JobStatus::Cancelled,
+                        status = process(job, context) => status,
+                    };
+                    emit(RunEvent::Job {
+                        id,
+                        status: status.clone(),
+                    });
+                    if let (JobStatus::Done { files, .. }, Some(_)) = (&status, local.artists) {
+                        let mut asked = asked.lock().unwrap_or_else(|p| p.into_inner());
+                        for file in files {
+                            if file.artist != UNKNOWN_ARTIST && asked.insert(file.artist.clone()) {
+                                let _ = artists_found.send(file.artist.clone());
+                            }
+                        }
+                    }
+                    status
+                }
+            })
+            .buffer_unordered(CONCURRENCY)
+            .collect::<Vec<_>>()
+            .await;
+        // No more artists: the lookups end once they've caught up.
+        drop(artists_found);
+        statuses
+    };
+    let websites = async {
+        let Some(artists) = local.artists else {
+            return;
+        };
+        while let Some(artist) = artists_to_ask.recv().await {
+            match manual::artist_website(http, local.history, artists, &artist).await {
+                Ok(website) => emit(RunEvent::ArtistWebsite { artist, website }),
+                // MTGPics can't be asked: the rest are left for the buttons
+                // to look up when clicked.
+                Err(_) => break,
             }
-        })
-        .buffer_unordered(CONCURRENCY)
-        .collect::<Vec<_>>()
-        .await;
+        }
+    };
+    let websites = async {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {}
+            _ = websites => {}
+        }
+    };
+    let (statuses, ()) = tokio::join!(jobs_done, websites);
     finish(statuses, started, emit)
 }
 
@@ -537,14 +609,39 @@ async fn process(job: Job, context: &Context<'_>) -> JobStatus {
         }
     };
 
+    // Each card with the settings it's saved with: the full card scan's, for
+    // a card the full-card query matches.
+    let mut planned = Vec::with_capacity(cards.len());
+    for card in cards {
+        let full = match &context.full_cards {
+            Some(full_cards) => match full_cards.matches(context.http, &card).await {
+                Ok(true) => Some(full_cards.settings()),
+                Ok(false) => None,
+                Err(error) => {
+                    return JobStatus::Failed {
+                        error: format!("Scryfall couldn't check the full-card query: {error}"),
+                    }
+                }
+            },
+            None => None,
+        };
+        planned.push((card, full));
+    }
+    let images: usize = planned
+        .iter()
+        .map(|(card, full)| plan_faces(card, full.unwrap_or(context.settings)).len())
+        .sum();
     emit(JobStatus::Downloading {
-        images: image_count(&cards, context.settings),
+        images: u32::try_from(images).unwrap_or(u32::MAX),
     });
     let mut files = Vec::new();
     let mut missing = Vec::new();
     let mut errors = Vec::new();
-    for card in &cards {
-        download_card(card, context, &mut files, &mut missing, &mut errors).await;
+    for (card, full) in &planned {
+        match full {
+            Some(full) => save_full_card(card, full, context, &mut files, &mut missing, &mut errors).await,
+            None => download_card(card, context, &mut files, &mut missing, &mut errors).await,
+        }
     }
     if files.is_empty() {
         JobStatus::Failed {
@@ -770,6 +867,36 @@ async fn download_card(
             _ => SystemTime::now(),
         };
         let _ = history.remember(card, &log, checked_at);
+    }
+}
+
+/// Saves Scryfall's full card scan of each of `card`'s faces, as planned with
+/// `full`, the settings of [`FullCards`]: no MTGPics, no copy the user found,
+/// and so nothing logged in the history of where MTGPics' art is.
+async fn save_full_card(
+    card: &Card,
+    full: &Settings,
+    context: &Context<'_>,
+    files: &mut Vec<SavedFile>,
+    missing: &mut Vec<String>,
+    errors: &mut Vec<String>,
+) {
+    for face in plan_faces(card, full) {
+        match &face.scryfall_url {
+            Some(url) => match save(card, &face, ArtSource::Scryfall, url, context).await {
+                Ok(Some(file)) => {
+                    files.push(SavedFile {
+                        whole_card: true,
+                        ..file
+                    });
+                    continue;
+                }
+                Ok(None) => errors.push("Scryfall's image is missing".into()),
+                Err(error) => errors.push(format!("Scryfall: {error}")),
+            },
+            None => errors.push("Scryfall has no image of this card".into()),
+        }
+        missing.push(face.name.clone());
     }
 }
 

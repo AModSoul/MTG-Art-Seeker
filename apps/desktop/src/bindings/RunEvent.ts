@@ -16,4 +16,5 @@ export type RunEvent =
     }
   | { event: "job"; id: number; status: JobStatus }
   | { event: "error"; message: string }
+  | { event: "artistWebsite"; artist: string; website: string | null }
   | { event: "finished"; summary: RunSummary };
