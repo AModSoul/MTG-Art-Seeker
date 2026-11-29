@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, mocked, screen, userEvent, waitFor, within } from "storybook/test";
+import { expect, mocked, screen, userEvent, waitFor } from "storybook/test";
 
 import {
   boltFile,
@@ -49,7 +49,7 @@ export const Planning: Story = {
     await expect(canvas.getByText("Getting the list ready…")).toBeVisible();
     await expect(canvas.getByRole("progressbar")).not.toHaveAttribute("aria-valuenow");
     await expect(canvas.getByRole("table")).toHaveAttribute("aria-busy", "true");
-    await expect(canvas.getAllByRole("row")).toHaveLength(7);
+    await expect(canvas.getAllByRole("row")).toHaveLength(6);
     await expect(canvas.getByRole("radio", { name: "All 0" })).toBeDisabled();
   },
 };
@@ -59,18 +59,23 @@ export const Running: Story = {
   beforeEach: () => {
     useRun.setState({ running: true, runId: 1, jobs: mixedJobs, skipped: skippedLines });
   },
-  play: async ({ canvas, canvasElement }) => {
+  play: async ({ canvas }) => {
     await expect(canvas.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "4");
     await expect(canvas.getByText("4 of 7 cards")).toBeVisible();
     await expect(canvas.getByText(/Skipped 2 lines that aren't cards/)).toBeVisible();
     await expect(canvas.queryByRole("button", { name: /retry failed/i })).not.toBeInTheDocument();
-    // Every status, the longest with its spinner, fits inside its column's padding.
-    const badges = canvasElement.querySelectorAll("td .chakra-badge");
-    await expect(badges).toHaveLength(mixedJobs.length);
-    for (const badge of badges) {
-      const cell = badge.closest("td")?.getBoundingClientRect();
-      await expect(badge.getBoundingClientRect().right).toBeLessThanOrEqual((cell?.right ?? 0) - 8);
+    // Only the cards that need pointing out are marked; the rest show their art or placeholders.
+    const rowOf = (text: string) => canvas.getByText(text).closest("tr");
+    await expect(rowOf("Not A Real Card")).toHaveTextContent("Failed");
+    await expect(canvas.getByRole("row", { name: /Delver of Secrets/ })).toHaveTextContent(
+      "Partly done",
+    );
+    for (const label of ["Queued", "Looking up", "Done"]) {
+      await expect(canvas.queryByText(label)).not.toBeInTheDocument();
     }
+    // Cards still under way have no name yet: just placeholders.
+    await expect(canvas.queryByText("Counterspell")).not.toBeInTheDocument();
+    await expect(canvas.queryByText("Damnation")).not.toBeInTheDocument();
   },
 };
 
@@ -88,7 +93,9 @@ export const Finished: Story = {
     await expect(canvas.queryByRole("row", { name: /Lightning Bolt/ })).not.toBeInTheDocument();
 
     await userEvent.click(canvas.getByRole("radio", { name: "MTGPics 1" }));
-    await expect(canvas.getByText("Karn, Scion of Urza (DOM) 1")).toBeVisible();
+    // A saved card is named for its file, without the extension.
+    await expect(canvas.getByText("Karn, Scion of Urza (Chase Stone) [DOM] {1}")).toBeVisible();
+    await expect(canvas.queryByText(/\.jpg$/)).not.toBeInTheDocument();
     await expect(canvas.queryByText("Not A Real Card")).not.toBeInTheDocument();
 
     await userEvent.click(canvas.getByRole("button", { name: /retry failed/i }));
@@ -107,7 +114,6 @@ export const ImageColumn: Story = {
     useRun.setState({ jobs: finishedJobs, summary: finishedSummary });
   },
   play: async ({ canvas }) => {
-    await expect(canvas.getByRole("columnheader", { name: "Image" })).toBeVisible();
     await expect(canvas.getAllByText("MTGPics")).toHaveLength(1);
     await expect(canvas.getAllByText("Scryfall")).toHaveLength(5);
     await expect(canvas.getByText("1920 × 1408")).toBeVisible();
@@ -117,27 +123,33 @@ export const ImageColumn: Story = {
   },
 };
 
-/** Clicking a saved file or its thumbnail shows it in its folder, and so does
- * Enter on either; "Open folder" opens the output folder. */
+/** Clicking a thumbnail shows its file in its folder, and so does Enter on it, or
+ * the folder button on its row, beside its Card Anvil button; "Open folder"
+ * opens the output folder. */
 export const RevealFiles: Story = {
   beforeEach: () => {
     useRun.setState({ jobs: finishedJobs, summary: finishedSummary });
   },
   play: async ({ canvas }) => {
-    // Stacked on two lines, the name has a space more either side of the dot.
-    const karn = /^Karn, Scion of Urza\s+·\s+Chase Stone$/;
-    await userEvent.click(canvas.getByRole("button", { name: karn }));
+    const thumbnail = canvas.getByRole("button", {
+      name: "Show Karn, Scion of Urza's art in its folder",
+    });
+    await userEvent.click(thumbnail);
     await expect(api.revealFile).toHaveBeenCalledWith(karnFile.path);
 
     mocked(api.revealFile).mockClear();
-    await userEvent.click(
-      canvas.getByRole("button", { name: "Show Karn, Scion of Urza's art in its folder" }),
-    );
-    await expect(api.revealFile).toHaveBeenCalledWith(karnFile.path);
-
-    mocked(api.revealFile).mockClear();
-    canvas.getByRole("button", { name: karn }).focus();
+    thumbnail.focus();
     await userEvent.keyboard("{Enter}");
+    await expect(api.revealFile).toHaveBeenCalledWith(karnFile.path);
+
+    mocked(api.revealFile).mockClear();
+    const reveal = canvas.getByRole("button", {
+      name: "Show Karn, Scion of Urza (DOM) 1 in its folder",
+    });
+    await expect(reveal.nextElementSibling).toHaveAccessibleName(
+      "Send Karn, Scion of Urza (DOM) 1 to Card Anvil",
+    );
+    await userEvent.click(reveal);
     await expect(api.revealFile).toHaveBeenCalledWith(karnFile.path);
 
     await userEvent.click(canvas.getByRole("button", { name: /open folder/i }));
@@ -204,7 +216,7 @@ export const Cancelled: Story = {
   },
   play: async ({ canvas }) => {
     await expect(canvas.queryByText("Finished")).not.toBeInTheDocument();
-    // The progress label plus one badge per cancelled job.
+    // The progress label plus one mark per cancelled job.
     await expect(canvas.getAllByText("Cancelled")).toHaveLength(5);
   },
 };
@@ -306,7 +318,7 @@ export const SavesAFoundCopy: Story = {
     );
     await expect(canvas.getByText("2400 × 1752")).toBeVisible();
     await userEvent.click(canvas.getByRole("radio", { name: "Found 1" }));
-    await expect(canvas.getByRole("button", { name: /^Lightning Bolt · / })).toBeVisible();
+    await expect(canvas.getByRole("button", { name: /^Found · 2400 × 1752/ })).toBeVisible();
   },
 };
 
@@ -426,8 +438,8 @@ const boltSources: KnownSource[] = [
   },
 ];
 
-/** A found copy replaced the art by mistake: a right-click anywhere on the row
- * offers the other places its art is known to be, and saves it from one. */
+/** A found copy replaced the art by mistake: its source button offers the other
+ * places its art is known to be, and saves it from one. */
 export const SaveArtFromAnotherSource: Story = {
   beforeEach: () => {
     useRun.setState({
@@ -448,8 +460,7 @@ export const SaveArtFromAnotherSource: Story = {
     });
   },
   play: async ({ canvas }) => {
-    // The resolution cell, away from the file's own line.
-    await userEvent.pointer({ keys: "[MouseRight]", target: canvas.getByText("2400 × 1752") });
+    await userEvent.click(canvas.getByRole("button", { name: /^Found · 2400 × 1752/ }));
     await expect(api.artSources).toHaveBeenCalledWith(3, 2, 0);
     // Each with its size.
     const mtgpics = await screen.findByRole("menuitem", { name: "MTGPics · 1600 × 1168" });
@@ -471,12 +482,13 @@ export const SaveArtFromAnotherSource: Story = {
     await waitFor(() =>
       expect(screen.getByText("Saved Lightning Bolt's art from MTGPics")).toBeVisible(),
     );
-    await expect(canvas.getByText("1600 × 1168")).toBeVisible();
+    await expect(canvas.getByRole("button", { name: /^MTGPics · 1600 × 1168/ })).toBeVisible();
     await expect(canvas.queryByText("Found")).not.toBeInTheDocument();
   },
 };
 
-/** A two-faced card's row offers each face's sources, under the face's name. */
+/** A two-faced card has a source button for each face, and names each face by
+ * its artist. */
 export const SourcesForEachFace: Story = {
   beforeEach: () => {
     const front = { ...boltFile, face: "Delver of Secrets", artist: "Matt Stewart" };
@@ -506,18 +518,28 @@ export const SourcesForEachFace: Story = {
   play: async ({ canvas, canvasElement }) => {
     // Each face has its own thumbnail, on a line as tall as it.
     await expect(canvasElement.querySelectorAll("img")).toHaveLength(2);
-    // A size, or a dash for one unknown, on a line of its own per face.
-    const sizes = canvas.getAllByText(/^(\d+ × \d+|—)$/);
-    await expect(sizes).toHaveLength(2);
-    await expect(sizes[0]?.parentElement?.parentElement?.getBoundingClientRect().height).toBe(48);
-    await userEvent.pointer({ keys: "[MouseRight]", target: canvas.getByText("Done") });
-    await waitFor(() =>
-      expect(screen.getByText("Insectile Aberration: use the art from")).toBeVisible(),
-    );
-    await expect(screen.getByText("Delver of Secrets: use the art from")).toBeVisible();
-    await expect(api.artSources).toHaveBeenCalledWith(3, 1, 0);
-    await expect(api.artSources).toHaveBeenCalledWith(3, 1, 1);
-    await expect(screen.getAllByRole("menuitem", { name: "Show in folder" })).toHaveLength(2);
+    // Each face's artist line names the face.
+    await expect(
+      canvas.getByText("Delver of Secrets · Matt Stewart", { selector: "p" }),
+    ).toBeVisible();
+    const back = canvas.getByText("Insectile Aberration · Matt Stewart", { selector: "p" });
+    await expect(back).toBeVisible();
+    // A line per face, as tall as its thumbnail.
+    await expect(back.parentElement?.parentElement?.getBoundingClientRect().height).toBe(48);
+
+    for (const [face, index] of [
+      ["Delver of Secrets", 0],
+      ["Insectile Aberration", 1],
+    ] as const) {
+      await userEvent.click(
+        canvas.getByRole("button", { name: new RegExp(`choose where ${face}'s art`) }),
+      );
+      await expect(api.artSources).toHaveBeenCalledWith(3, 1, index);
+      const group = await screen.findByText("Use the art from");
+      await waitFor(() => expect(group).toBeVisible());
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    }
   },
 };
 
@@ -558,8 +580,14 @@ function lineCount(element: HTMLElement): number {
   return Math.round(element.offsetHeight / parseFloat(getComputedStyle(element).lineHeight));
 }
 
-/** With room, every saved file's card and artist share a line. */
-export const OneLineEach: Story = {
+/** Whether an element's content fits it, nothing cut short or spilling out. */
+function fits(element: HTMLElement): boolean {
+  return element.scrollWidth <= element.clientWidth;
+}
+
+/** Every saved image's source button, and the artist on a line below it, fit
+ * uncut beside the buttons that follow. */
+export const ImageLines: Story = {
   decorators: [
     (Story) => (
       <div style={{ width: "1200px" }}>
@@ -571,32 +599,42 @@ export const OneLineEach: Story = {
     useRun.setState({ jobs: finishedJobs, summary: finishedSummary });
   },
   play: async ({ canvas }) => {
-    const buttons = canvas.getAllByRole("button", { name: / · / });
+    const buttons = canvas.getAllByRole("button", { name: /: choose where .*'s art comes from$/ });
     await expect(buttons.length).toBeGreaterThan(1);
     for (const button of buttons) {
-      await waitFor(() => expect(lineCount(button)).toBe(1));
+      await waitFor(() => expect(fits(button)).toBe(true));
     }
+    const artist = canvas.getByText("Christopher Moeller", { selector: "p" });
+    await expect(fits(artist)).toBe(true);
+    await expect(lineCount(artist)).toBe(1);
   },
 };
 
 /** A card with the longest name there is, as a list names it. */
 const LONG_LABEL = "Avacyn's Collar, the Symbol of Her Church (SLD) 1234";
 
+/** The file its art is saved as, which the Card column names it by. */
+const LONG_FILE_NAME =
+  "Avacyn's Collar, the Symbol of Her Church (Christopher Moeller) [SLD] {1234}";
+
 /** Its saved art: a long card name by a short artist credit. */
-const longFaceFile = { ...boltFile, face: "Avacyn's Collar, the Symbol of Her Church" };
+const longFaceFile = {
+  ...boltFile,
+  path: boltFile.path.replace(/[^/]+$/, `${LONG_FILE_NAME}.jpg`),
+  face: "Avacyn's Collar, the Symbol of Her Church",
+};
 
 /** A short card name by an artist credit as long. */
 const longArtistFile = {
   ...boltFile,
-  path: `${boltFile.path}.2`,
+  path: boltFile.path.replace(".jpg", " (2).jpg"),
   artist: "Christopher Moeller & Rebecca Guay-Mitchell",
 };
 
 /** The longest card name there is, and an artist credit as long, in a narrow
- * window: every row, even one whose names are short, puts its card and artist on
- * a line each, the Saved column keeps room for each name, and the table scrolls
- * sideways rather than cut either short. The Card column keeps room for its
- * longest name on two lines. */
+ * window: the table stays as wide as the window, never scrolling sideways. A file
+ * name too long for the Card column is cut short after two lines, and the buttons
+ * that look for a larger copy fold into a menu. */
 export const LongNames: Story = {
   decorators: [
     (Story) => (
@@ -619,21 +657,27 @@ export const LongNames: Story = {
     });
   },
   play: async ({ canvas }) => {
-    // The card's name: two lines, none cut off below them.
-    const cell = canvas.getByRole("cell", { name: LONG_LABEL });
-    const label = within(cell).getByRole("paragraph");
+    // The card's name, beside its row's buttons: two lines, and no more.
+    const label = canvas.getByText(LONG_FILE_NAME);
     await waitFor(() => expect(lineCount(label)).toBe(2));
-    await expect(label.scrollHeight).toBeLessThanOrEqual(label.clientHeight);
 
-    // Each saved file's card and artist: a line each, neither cut short.
-    for (const file of [longFaceFile, longArtistFile]) {
-      const button = canvas.getByRole("button", { name: new RegExp(`^${file.face}\\s+·`) });
-      await waitFor(() => expect(lineCount(button)).toBe(2));
-      for (const text of [file.face, file.artist]) {
-        const line = within(button).getByText(text, { exact: true });
-        await expect(line.scrollWidth).toBeLessThanOrEqual(line.clientWidth);
-      }
-    }
+    // The table fits the window: nothing to scroll sideways.
+    const table = canvas.getByRole("table");
+    await expect(table.offsetWidth).toBeLessThanOrEqual(600);
+    const viewport = table.closest<HTMLElement>("[data-part=viewport]");
+    await expect(viewport && fits(viewport)).toBe(true);
+
+    // A button for each site would outrun the Image column, so they're a menu.
+    await expect(
+      canvas.queryByRole("button", { name: /Search Google Lens for this art/ }),
+    ).not.toBeInTheDocument();
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Look for a larger copy of Lightning Bolt's art" }),
+    );
+    const lens = await screen.findByRole("menuitem", { name: "Search Google Lens for this art" });
+    await waitFor(() => expect(lens).toBeVisible());
+    await userEvent.click(lens);
+    await expect(api.findLargerCopy).toHaveBeenCalledWith(1, 2, 0, "lens", expect.any(Function));
   },
 };
 
@@ -644,10 +688,9 @@ export const RowsKeepTheirHeight: Story = {
     useRun.setState({ running: true, runId: 1, jobs: [karnJob, delverJob] });
   },
   play: async ({ canvas }) => {
+    // Karn's row and Delver's; neither is named until it's saved.
     const heights = () =>
-      [/Karn/, /Delver/].map(
-        (name) => canvas.getByRole("row", { name }).getBoundingClientRect().height,
-      );
+      canvas.getAllByRole("row").map((row) => row.getBoundingClientRect().height);
     const before = heights();
     // Two faces make a row taller than one.
     await expect(before[1]).toBeGreaterThan(before[0] ?? 0);
@@ -782,7 +825,7 @@ export const TooManyForCardAnvil: Story = {
     await expect(
       screen.getByText(/up to 1,000 cards at a time, and that's 1,204 cards/),
     ).toBeVisible();
-    await expect(screen.getByText(/right-click a card/)).toBeVisible();
+    await expect(screen.getByText(/the Card Anvil button on each card's row/)).toBeVisible();
   },
 };
 
@@ -802,20 +845,32 @@ export const SendToCardAnvilFails: Story = {
   },
 };
 
-/** A row's right-click menu sends that card's art alone. */
+/** A row's Card Anvil button sends that card's art alone, and waits while it's taken. A row
+ * with no art has none. */
 export const SendARowToCardAnvil: Story = {
   beforeEach: () => {
     useRun.setState({ runId: 3, jobs: finishedJobs, summary: finishedSummary });
-    mocked(api.sendToCardAnvil).mockResolvedValue({ outcome: "delivered", images: 1 });
   },
   play: async ({ canvas }) => {
-    await userEvent.pointer({ keys: "[MouseRight]", target: canvas.getByText("626 × 457") });
-    const send = await screen.findByRole("menuitem", { name: "Send to Card Anvil" });
-    await waitFor(() => expect(send).toBeVisible());
+    await expect(
+      canvas.queryByRole("button", { name: "Send Not A Real Card to Card Anvil" }),
+    ).not.toBeInTheDocument();
+
+    let deliver: (() => void) | undefined;
+    mocked(api.sendToCardAnvil).mockReturnValue(
+      new Promise((resolve) => {
+        deliver = () => resolve({ outcome: "delivered", images: 1 });
+      }),
+    );
+    const send = canvas.getByRole("button", { name: "Send Lightning Bolt to Card Anvil" });
     await userEvent.click(send);
     await expect(api.sendToCardAnvil).toHaveBeenCalledWith(3, [2], defaultSettings);
+    await expect(send).toBeDisabled();
+
+    deliver?.();
     await waitFor(() => expect(screen.getByText("Sent 1 image to Card Anvil")).toBeVisible());
     await expect(screen.getByText("Card Anvil will ask where to put it.")).toBeVisible();
+    await waitFor(() => expect(send).toBeEnabled());
   },
 };
 

@@ -53,9 +53,9 @@ const SCENES: Scene[] = [
     schemes: ["dark"],
     act: async (page) => {
       await page
-        .getByRole("row", { name: /Karn, Scion of Urza/ })
-        .click({ button: "right", position: { x: 128, y: 45 } });
-      await page.getByText("Show in folder").waitFor();
+        .getByRole("button", { name: /: choose where Karn, Scion of Urza's art comes from$/ })
+        .click();
+      await page.getByText("Use the art from").waitFor();
     },
   },
   {

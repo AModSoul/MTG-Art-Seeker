@@ -85,12 +85,12 @@ has changed.
 
 <img alt="Sol Ring's art saved from Scryfall, with its six buttons to look for a larger copy, and the Google Lens button's tooltip" src="docs/screenshots/find-copy-dark.png" />
 
-Replaced an image by mistake? Right-click its card in the results to save its art again from another
-place it's known to be: MTGPics (if an earlier download found it there), Scryfall, or any copy you
+Replaced an image by mistake? Click its source in the results, where it says **Found · 2400 × 1752**,
+to save its art again from another place it's known to be: MTGPics (if an earlier download found it there), Scryfall, or any copy you
 found, listed with its site and size. The app keeps only where each one is, and downloads it again
 when you go back to it. Later downloads of the card use the one you chose last.
 
-<img alt="Karn's row right-clicked: use the art from MTGPics, 1024 × 768 and saved now, or from Scryfall, 633 × 468, show it in its folder, or send it to Card Anvil" src="docs/screenshots/sources-dark.png" />
+<img alt="Karn's source menu open: use the art from MTGPics, 1024 × 768 and saved now, or from Scryfall, 633 × 468" src="docs/screenshots/sources-dark.png" />
 
 Some sites, Instagram among them, cover their images so they can't be saved. On those, open the post
 and choose **Find the art on this page** from the window's menu (on macOS, the **Find Art** menu in
@@ -101,8 +101,8 @@ sites** forgets it. Whatever you save or ask about, a note in the window's corne
 it: saved, too small, a card scan, or not the art.
 
 **Send to Card Anvil.** [Card Anvil](https://cardanvil.com) makes cards from art. When a run ends,
-**Send to Card Anvil** hands it the art the run saved, or right-click a card to send just that
-card's. Card Anvil opens, or comes to the front, and asks which group of cards to put the art in,
+**Send to Card Anvil** hands it the art the run saved, or the anvil button by a card's name sends
+just that card's (the folder button beside it shows the card's art in its folder). Card Anvil opens, or comes to the front, and asks which group of cards to put the art in,
 suggesting one named after the list or deck. Each image becomes a card matched to its printing: a
 double-faced card's faces are a card each, and a split card's two halves are one card with both
 paintings. The app finds Card Anvil where its installer put it; choose another copy in the settings.
