@@ -12,6 +12,7 @@ pub mod decks;
 pub mod engine;
 pub mod error;
 pub mod faces;
+mod full_card;
 pub mod history;
 pub mod http;
 pub mod imagesize;

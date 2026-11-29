@@ -22,7 +22,7 @@ use mtg_art_core::{
     http::{Http, HttpConfig},
     known,
     list::parse_list,
-    manual,
+    manual, mtgpics,
     settings::Settings,
 };
 use serde_json::{json, Value};
@@ -88,6 +88,8 @@ fn setup(out: &str) -> Result<Setup, String> {
 
 /// Runs `input`, printing each card as it finishes, and returns its events.
 async fn run(setup: &Setup, input: RunInput) -> Vec<RunEvent> {
+    // So the recording says which artists MTGPics links a website for, as the app is told.
+    let artists = mtgpics::Artists::default();
     let cards = setup.card_data.as_ref().and_then(CardData::current);
     if cards.is_none() {
         eprintln!("no copy of Scryfall's card data: every card is asked of Scryfall");
@@ -95,6 +97,7 @@ async fn run(setup: &Setup, input: RunInput) -> Vec<RunEvent> {
     let local = Local {
         cards: cards.as_deref(),
         history: Some(&setup.history),
+        artists: Some(&artists),
     };
     let events = Mutex::new(Vec::new());
     let on_event = |event: RunEvent| {

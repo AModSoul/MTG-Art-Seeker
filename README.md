@@ -72,12 +72,13 @@ folder, named in the field under the list. Opening a list file fills that field 
 name; leave it empty to save in the save folder itself. The Decks tab has the same field, which
 picking a deck fills in with the deck's name.
 
-**Find a larger copy.** Scryfall's art is small. Next to each image that came from Scryfall, six
-buttons open a window of the app's own to look for a bigger one: Google Lens, searching for that
-art; a search for the card's artist on ArtStation, DeviantArt or Pixiv, or on Instagram through
-Google; and the artist's own website, when their MTGPics page links one (most don't). Find the
-largest copy you can, open it, and choose **Save image**. The app checks it's the same art and
-larger than Scryfall's, then saves it in place of Scryfall's file, in a `web/` folder, marked
+**Find a larger copy.** Scryfall's art is small. Next to each image, six buttons open a window of
+the app's own to look for a bigger one: Google Lens, searching for that art; a search for the
+card's artist on ArtStation, DeviantArt or Pixiv, or on Instagram through Google; and the artist's
+own website, when their MTGPics page links one (most don't: the app looks while it downloads, and
+turns the button off for an artist with none). Find the largest copy you can, open it, and choose
+**Save image**. The app checks it's the same art and larger than Scryfall's, then saves it in place
+of the file it had, in a `web/` folder, marked
 **Found** in the results with a link to the page it came from. If it doesn't look like a larger copy
 of the art (a card scan, a smaller copy, or another painting), the app asks before saving it. Every
 later download of that art gets your copy, checked again each time in case what's at that address
@@ -118,7 +119,7 @@ With **Send each download to Card Anvil** on, every run that saves art is sent w
 | File names                       | `NAME (ARTIST) [SET] {NUMBER}` |                                                               |
 | Where art comes from             | MTGPics, then Scryfall         | or MTGPics only, or Scryfall only                             |
 | Scryfall image                   | Art crop                       | or the full card scan, as a PNG                               |
-| Search MTGPics' art too          | Off                            | the Find a larger copy buttons beside MTGPics' art            |
+| Full card scan for some cards    | Off, `border:borderless`       | cards a Scryfall search finds get the full card, not MTGPics  |
 | Printing                         | Newest                         | for lines with only a name                                    |
 | Every printing's art             | Off                            | for lines with only a name                                    |
 | One printing per artwork         | On                             | skip reprints that reuse an art                               |

@@ -161,6 +161,10 @@ interface RunState {
   folder: string | null;
   /** The list folder name the run was started with, for retrying into it. */
   listFolder: string | undefined;
+  /** The website MTGPics links for each artist whose art the run saved, as the
+   * core looks them up: `null` for one it links none for. An artist missing
+   * here hasn't been looked up yet, or couldn't be. */
+  websites: Record<string, string | null>;
   /** Found images waiting on the user, oldest first. They outlast a run. */
   doubts: FoundDoubt[];
   /** A page's images, while the user chooses one. They outlast a run. */
@@ -176,6 +180,7 @@ const idle: RunState = {
   summary: null,
   folder: null,
   listFolder: undefined,
+  websites: {},
   doubts: [],
   pageImages: null,
 };
@@ -185,7 +190,7 @@ export const useRun = create<RunState>()(() => idle);
 /** Applies a batch of events. Job ids count up from 1, so a job is at `id - 1`. */
 function applyEvents(events: RunEvent[]) {
   useRun.setState((state) => {
-    let { jobs, skipped, error, summary, running, folder } = state;
+    let { jobs, skipped, error, summary, running, folder, websites } = state;
     let copied = false;
     for (const event of events) {
       switch (event.event) {
@@ -214,13 +219,16 @@ function applyEvents(events: RunEvent[]) {
         case "error":
           error = event.message;
           break;
+        case "artistWebsite":
+          websites = { ...websites, [event.artist]: event.website };
+          break;
         case "finished":
           summary = event.summary;
           running = false;
           break;
       }
     }
-    return { jobs, skipped, error, summary, running, folder };
+    return { jobs, skipped, error, summary, running, folder, websites };
   });
 }
 

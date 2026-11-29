@@ -18,9 +18,12 @@ pub struct Settings {
     pub naming: String,
     pub sources: SourceMode,
     pub scryfall_image: ScryfallImage,
-    /// Offer to look for a larger copy of MTGPics' art too, not only of
-    /// Scryfall's: the buttons that open the finder window show beside both.
-    pub search_mtgpics_art: bool,
+    /// Save Scryfall's full card scan, not art, for the cards
+    /// [`Self::full_card_query`] matches, skipping MTGPics for them.
+    pub full_card_for_matches: bool,
+    /// A Scryfall search, such as `border:borderless`. Blank turns
+    /// [`Self::full_card_for_matches`] off.
+    pub full_card_query: String,
     /// Which printing a line with only a name gets.
     pub printing: Printing,
     /// For a line with only a name, every printing's art instead of one.
@@ -84,7 +87,8 @@ impl Default for Settings {
             naming: "NAME (ARTIST) [SET] {NUMBER}".into(),
             sources: SourceMode::MtgpicsThenScryfall,
             scryfall_image: ScryfallImage::ArtCrop,
-            search_mtgpics_art: false,
+            full_card_for_matches: false,
+            full_card_query: "border:borderless".into(),
             printing: Printing::Newest,
             download_all: false,
             unique_art: true,
@@ -156,17 +160,22 @@ mod tests {
             sources: SourceMode::ScryfallOnly,
             card_anvil_path: Some(r"C:\Card Anvil\Card-Anvil.exe".into()),
             auto_send_to_card_anvil: true,
+            full_card_for_matches: true,
+            full_card_query: "is:showcase".into(),
             ..Settings::default()
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), settings);
 
-        std::fs::write(&path, r#"{ "overwrite": false }"#).unwrap();
+        // A setting since removed is ignored.
+        std::fs::write(&path, r#"{ "overwrite": false, "searchMtgpicsArt": true }"#).unwrap();
         let loaded = Settings::load(&path).unwrap();
         assert!(!loaded.overwrite);
         assert_eq!(loaded.naming, Settings::default().naming);
         assert_eq!(loaded.card_anvil_path, None);
         assert!(!loaded.auto_send_to_card_anvil);
+        assert!(!loaded.full_card_for_matches);
+        assert_eq!(loaded.full_card_query, "border:borderless");
     }
 
     #[test]

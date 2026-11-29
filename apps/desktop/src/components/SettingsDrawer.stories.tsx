@@ -107,9 +107,6 @@ export const ChangeSettings: Story = {
     await openDrawer(canvas);
 
     await userEvent.click(screen.getByRole("checkbox", { name: "A folder for each card type" }));
-    await userEvent.click(
-      screen.getByRole("checkbox", { name: "Search for larger copies of MTGPics' art too" }),
-    );
     await userEvent.selectOptions(
       screen.getByRole("combobox", { name: "Where art comes from" }),
       "Scryfall only",
@@ -127,12 +124,62 @@ export const ChangeSettings: Story = {
       expect(api.saveSettings).toHaveBeenLastCalledWith({
         ...defaultSettings,
         typeFolders: true,
-        searchMtgpicsArt: true,
         sources: "scryfallOnly",
         printing: "oldest",
         naming: "NAME - SET",
       }),
     );
+  },
+};
+
+/** The full-card search is off until its switch is on; then Scryfall says how
+ * many cards it finds. */
+export const FullCardScan: Story = {
+  beforeEach: () => {
+    mocked(api.countSearch).mockResolvedValue(4321);
+  },
+  play: async ({ canvas }) => {
+    await openDrawer(canvas);
+    const query = screen.getByLabelText("Cards that get the full card scan");
+    await expect(query).toBeDisabled();
+    await expect(query).toHaveValue("border:borderless");
+
+    await userEvent.click(screen.getByRole("checkbox", { name: "Full card scan for some cards" }));
+    await waitFor(() => expect(query).toBeEnabled());
+    await waitFor(() => expect(screen.getByText("4,321 cards match.")).toBeVisible());
+    await expect(api.countSearch).toHaveBeenLastCalledWith(
+      "border:borderless",
+      expect.objectContaining({ fullCardForMatches: true }),
+    );
+
+    await userEvent.clear(query);
+    await userEvent.type(query, "is:showcase");
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith({
+        ...defaultSettings,
+        fullCardForMatches: true,
+        fullCardQuery: "is:showcase",
+      }),
+    );
+  },
+};
+
+/** A search Scryfall can't read is pointed out. */
+export const FullCardScanBadSearch: Story = {
+  beforeEach: () => {
+    useSettings.setState({
+      settings: { ...defaultSettings, fullCardForMatches: true, fullCardQuery: "frobnicate:yes" },
+    });
+    mocked(api.countSearch).mockRejectedValue("All of your terms were ignored.");
+  },
+  play: async ({ canvas }) => {
+    await openDrawer(canvas);
+    await waitFor(() =>
+      expect(
+        screen.getByText("Scryfall can't use this search: All of your terms were ignored."),
+      ).toBeVisible(),
+    );
+    await expect(screen.getByLabelText("Cards that get the full card scan")).toBeInvalid();
   },
 };
 

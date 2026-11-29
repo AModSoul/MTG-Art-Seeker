@@ -14,7 +14,7 @@ import {
 import { defaultSettings } from "@/__fixtures__/settings";
 import { api } from "@/api";
 import type { KnownSource } from "@/bindings/KnownSource";
-import { type JobView, useRun, useSettings } from "@/store";
+import { type JobView, useRun } from "@/store";
 
 import { RunView } from "./RunView";
 
@@ -221,18 +221,13 @@ export const Cancelled: Story = {
   },
 };
 
-/** A card that got Scryfall's art has a button for each place to look for a
- * larger copy: Google Lens, and the artist on ArtStation, DeviantArt and Pixiv. */
+/** A saved image has a button for each place to look for a larger copy:
+ * Google Lens, and the artist on ArtStation, DeviantArt and Pixiv. */
 export const FindLargerCopy: Story = {
   beforeEach: () => {
     useRun.setState({ runId: 3, jobs: finishedJobs, summary: finishedSummary });
   },
   play: async ({ canvas }) => {
-    // MTGPics' art has no such buttons.
-    await expect(
-      canvas.queryByRole("button", { name: /Google Lens.*Karn, Scion of Urza/ }),
-    ).not.toBeInTheDocument();
-
     await userEvent.click(
       canvas.getByRole("button", { name: "Search Google Lens for this art, for Lightning Bolt" }),
     );
@@ -279,11 +274,10 @@ export const FindLargerCopy: Story = {
   },
 };
 
-/** With the setting on, MTGPics' art has the search buttons too. */
+/** MTGPics' art has the search buttons too. */
 export const FindLargerCopyOfMtgpicsArt: Story = {
   beforeEach: () => {
     useRun.setState({ runId: 3, jobs: finishedJobs, summary: finishedSummary });
-    useSettings.setState({ settings: { ...defaultSettings, searchMtgpicsArt: true } });
   },
   play: async ({ canvas }) => {
     await userEvent.click(
@@ -296,6 +290,43 @@ export const FindLargerCopyOfMtgpicsArt: Story = {
       1,
       0,
       "artstation",
+      expect.any(Function),
+    );
+  },
+};
+
+/** The run says which artists MTGPics links a website for: the button opens
+ * one it does, and is off for one it doesn't. */
+export const ArtistWebsites: Story = {
+  beforeEach: () => {
+    useRun.setState({
+      runId: 3,
+      jobs: finishedJobs,
+      summary: finishedSummary,
+      websites: { "Chase Stone": "https://www.chasestone.com", "Christopher Moeller": null },
+    });
+  },
+  play: async ({ canvas }) => {
+    const none = canvas.getByRole("button", {
+      name: "MTGPics lists no website for Christopher Moeller, for Lightning Bolt",
+    });
+    await expect(none).toBeDisabled();
+    // Its tooltip still says why.
+    if (none.parentElement) await userEvent.hover(none.parentElement);
+    await waitFor(() =>
+      expect(screen.getByText("MTGPics lists no website for Christopher Moeller")).toBeVisible(),
+    );
+
+    await userEvent.click(
+      canvas.getByRole("button", {
+        name: "Open Chase Stone's website (chasestone.com), for Karn, Scion of Urza",
+      }),
+    );
+    await expect(api.findLargerCopy).toHaveBeenLastCalledWith(
+      3,
+      1,
+      0,
+      "website",
       expect.any(Function),
     );
   },
@@ -376,7 +407,8 @@ export const ImagesOnThePage: Story = {
   },
 };
 
-/** Found art is named as such, and links to the page it came from. */
+/** Found art is named as such, links to the page it came from, and can be
+ * looked for again, as any image can. */
 export const FoundArt: Story = {
   beforeEach: () => {
     useRun.setState({
@@ -391,14 +423,22 @@ export const FoundArt: Story = {
   },
   play: async ({ canvas }) => {
     await expect(canvas.getByText("Found")).toBeVisible();
-    await expect(
-      canvas.queryByRole("button", { name: /Google Lens.*Lightning Bolt/ }),
-    ).not.toBeInTheDocument();
 
     await userEvent.click(
       canvas.getByRole("button", { name: "Open the page Lightning Bolt's art came from" }),
     );
     await expect(api.openFoundPage).toHaveBeenCalledWith(3, 2, 0);
+
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Search Google Lens for this art, for Lightning Bolt" }),
+    );
+    await expect(api.findLargerCopy).toHaveBeenLastCalledWith(
+      3,
+      2,
+      0,
+      "lens",
+      expect.any(Function),
+    );
   },
 };
 

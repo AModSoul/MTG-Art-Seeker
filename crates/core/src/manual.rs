@@ -125,24 +125,35 @@ pub async fn site_url(
         return Ok(url);
     }
     let artist = target.face.artist.as_str();
-    let known = history
-        .and_then(|history| history.artist_website(artist).ok().flatten())
-        .filter(KnownWebsite::is_recent);
-    let website = match known {
-        Some(known) => known.url,
-        None => {
-            let website = mtgpics::artist_website(http, artists, artist).await?;
-            if let Some(history) = history {
-                let _ = history.remember_artist_website(artist, website.as_deref());
-            }
-            website
-        }
-    };
-    let website = website.ok_or_else(|| Error::Other(format!("MTGPics doesn't list a website for {artist}.")))?;
+    let website = artist_website(http, history, artists, artist)
+        .await?
+        .ok_or_else(|| Error::Other(format!("MTGPics doesn't list a website for {artist}.")))?;
     Url::parse(&website).map_err(|error| Error::Invalid {
         url: website.clone(),
         reason: error.to_string(),
     })
+}
+
+/// The website MTGPics links for `artist`, or `None` when it links none: what
+/// `history` says, if it asked MTGPics in the last month, or else what MTGPics
+/// says now, which is logged.
+pub async fn artist_website(
+    http: &Http,
+    history: Option<&History>,
+    artists: &Artists,
+    artist: &str,
+) -> Result<Option<String>> {
+    let known = history
+        .and_then(|history| history.artist_website(artist).ok().flatten())
+        .filter(KnownWebsite::is_recent);
+    if let Some(known) = known {
+        return Ok(known.url);
+    }
+    let website = mtgpics::artist_website(http, artists, artist).await?;
+    if let Some(history) = history {
+        let _ = history.remember_artist_website(artist, website.as_deref());
+    }
+    Ok(website)
 }
 
 /// Where the user can look for a larger copy of a face's art.

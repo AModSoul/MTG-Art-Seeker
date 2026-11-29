@@ -47,16 +47,9 @@ const PRINTINGS: Option<Printing>[] = [
 
 /** The on/off settings, in the order they're shown, by section. */
 const SWITCHES: Record<
-  "sources" | "files" | "printings" | "searching" | "cardAnvil",
+  "files" | "printings" | "searching" | "cardAnvil",
   { key: BooleanSetting; label: string; help?: string }[]
 > = {
-  sources: [
-    {
-      key: "searchMtgpicsArt",
-      label: "Search for larger copies of MTGPics' art too",
-      help: "Shows the Google Lens, ArtStation and other search buttons beside MTGPics' art, not only Scryfall's.",
-    },
-  ],
   files: [
     {
       key: "overwrite",
@@ -207,7 +200,7 @@ function SettingsForm({ settings }: { settings: Settings }) {
               onChange={(scryfallImage) => update({ scryfallImage })}
             />
           </Field>
-          {switches("sources")}
+          <FullCardRule settings={settings} />
           <CardData />
         </Fieldset.Content>
       </Fieldset.Root>
@@ -243,6 +236,74 @@ function SettingsForm({ settings }: { settings: Settings }) {
         </Fieldset.Content>
       </Fieldset.Root>
     </Stack>
+  );
+}
+
+/** How long after typing stops the full-card search is checked with Scryfall. */
+const QUERY_CHECK_MS = 500;
+
+/** What Scryfall said of a full-card search: how many cards it finds, or why
+ * it can't run it. */
+type QueryCheck = { query: string } & ({ total: number } | { error: string });
+
+/** The switch and the Scryfall search that choose which cards get Scryfall's
+ * full card scan, with how many cards the search finds once typing pauses. */
+function FullCardRule({ settings }: { settings: Settings }) {
+  const update = useSettings((state) => state.update);
+  const { fullCardForMatches: on, fullCardQuery: query } = settings;
+  const [check, setCheck] = useState<QueryCheck | null>(null);
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!on || !trimmed) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      api.countSearch(trimmed, settings).then(
+        (total) => current && setCheck({ query: trimmed, total }),
+        (error: unknown) => current && setCheck({ query: trimmed, error: String(error) }),
+      );
+    }, QUERY_CHECK_MS);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [on, query, settings]);
+  // Only what was said of the search as it is now.
+  const shown = on && check?.query === query.trim() ? check : null;
+  const error = shown && "error" in shown ? shown.error : undefined;
+
+  return (
+    <>
+      <SwitchField
+        label="Full card scan for some cards"
+        helperText="Cards this Scryfall search finds get Scryfall's full card scan instead of their art, and skip MTGPics."
+        checked={on}
+        onCheckedChange={(event) => update({ fullCardForMatches: event.checked })}
+      />
+      <Field
+        label="Cards that get the full card scan"
+        disabled={!on}
+        invalid={error !== undefined}
+        errorText={error && `Scryfall can't use this search: ${error}`}
+        helperText={
+          shown && "total" in shown ? (
+            `${shown.total.toLocaleString()} ${shown.total === 1 ? "card matches" : "cards match"}.`
+          ) : (
+            <>
+              Any Scryfall search, such as <Code size="sm">border:borderless</Code> or{" "}
+              <Code size="sm">is:showcase</Code>
+            </>
+          )
+        }
+      >
+        <Input
+          value={query}
+          onChange={(event) => update({ fullCardQuery: event.target.value })}
+          placeholder="border:borderless"
+          fontFamily="mono"
+          spellCheck={false}
+        />
+      </Field>
+    </>
   );
 }
 

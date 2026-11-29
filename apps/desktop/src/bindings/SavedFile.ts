@@ -36,9 +36,10 @@ export type SavedFile = {
    */
   splitHalf?: boolean;
   /**
-   * Whether this is an image of the whole card, frame and all, that the
-   * user saved though the check said so ([`crate::manual::Doubt::CardScan`]).
-   * Left out when it isn't.
+   * Whether this is an image of the whole card, frame and all: one the
+   * user saved though the check said so ([`crate::manual::Doubt::CardScan`]),
+   * or Scryfall's full card scan of a card [`Settings::full_card_query`]
+   * matches. Left out when it isn't.
    */
   wholeCard?: boolean;
   /**

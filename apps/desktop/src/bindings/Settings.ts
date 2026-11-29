@@ -15,10 +15,15 @@ export type Settings = {
   sources: SourceMode;
   scryfallImage: ScryfallImage;
   /**
-   * Offer to look for a larger copy of MTGPics' art too, not only of
-   * Scryfall's: the buttons that open the finder window show beside both.
+   * Save Scryfall's full card scan, not art, for the cards
+   * [`Self::full_card_query`] matches, skipping MTGPics for them.
    */
-  searchMtgpicsArt: boolean;
+  fullCardForMatches: boolean;
+  /**
+   * A Scryfall search, such as `border:borderless`. Blank turns
+   * [`Self::full_card_for_matches`] off.
+   */
+  fullCardQuery: string;
   /**
    * Which printing a line with only a name gets.
    */
