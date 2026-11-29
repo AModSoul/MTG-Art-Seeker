@@ -39,7 +39,7 @@ They're the app window's default size, 1340 × 800, at 150%, as on a Windows lap
    through `/@fs/`). `screenshots/main.tsx` enters the recording's list or deck before the app
    starts.
 3. **Shooting.** For each scene and colour mode it clicks **Download art**, waits for
-   **Finished** and the visible thumbnails, does the scene's action (hover, right-click, open the
+   **Finished** and the visible thumbnails, does the scene's action (hover, open a menu, open the
    drawer), parks the mouse out of the way and saves `docs/screenshots/<scene>-<mode>.png`.
 
 ## The scenes
@@ -49,7 +49,7 @@ They're the app window's default size, 1340 × 800, at 150%, as on a Windows lap
 | `results-{light,dark}` | The 10-card list in `screenshots/cards.txt`, downloaded  | README's top; the site's front page           |
 | `decks-{light,dark}`   | Decks tab, `set:eoc`, World Shaper picked and downloaded | README, "Using it"                            |
 | `find-copy-dark`       | Sol Ring's Google Lens button's tooltip                  | README, "Using it"                            |
-| `sources-dark`         | Karn's row right-clicked: where its art is known to be   | README, "Using it"                            |
+| `sources-dark`         | Karn's source menu open: where its art is known to be    | README, "Using it"                            |
 | `settings-dark`        | The settings drawer                                      | README, "Settings"                            |
 
 `SCENES` in `shoot.ts` is the list; `RECORD_ARGS` is what each recording is a run of.

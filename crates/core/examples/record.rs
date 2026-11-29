@@ -136,7 +136,7 @@ async fn record_list(list: &str, out: &str, recording: &str) -> Result<(), Strin
     )
     .await;
 
-    // What the right-click menu offers for each saved face, keyed `job:face`.
+    // What the source menu offers for each saved face, keyed `job:face`.
     let cards = setup.card_data.as_ref().and_then(CardData::current);
     let mut sources = BTreeMap::new();
     for event in &events {

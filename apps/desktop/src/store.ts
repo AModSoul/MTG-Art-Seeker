@@ -342,7 +342,7 @@ export async function sendToCardAnvil(jobs?: number[], run?: number) {
       case "tooMany":
         showError(
           "Too many cards for Card Anvil",
-          `Card Anvil takes up to ${count(sent.max, "card")} at a time, and that's ${count(sent.cards, "card")}. Send cards one at a time instead: right-click a card.`,
+          `Card Anvil takes up to ${count(sent.max, "card")} at a time, and that's ${count(sent.cards, "card")}. Send cards one at a time instead, with the Card Anvil button on each card's row.`,
           { id },
         );
         break;

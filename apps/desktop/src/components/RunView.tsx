@@ -1,9 +1,7 @@
 import {
-  Badge,
   Box,
   Button,
   Center,
-  chakra,
   Flex,
   HStack,
   IconButton,
@@ -16,10 +14,14 @@ import {
   VisuallyHidden,
 } from "@chakra-ui/react";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { memo, useState } from "react";
 import type { IconType } from "react-icons";
 import {
   LuAnvil,
+  LuBan,
+  LuCheck,
+  LuChevronDown,
+  LuCircleX,
   LuClipboardCopy,
   LuExternalLink,
   LuFolderOpen,
@@ -27,6 +29,8 @@ import {
   LuImageDown,
   LuImageOff,
   LuRotateCcw,
+  LuSearch,
+  LuTriangleAlert,
 } from "react-icons/lu";
 import { SiArtstation, SiDeviantart, SiGooglelens, SiInstagram, SiPixiv } from "react-icons/si";
 
@@ -38,14 +42,7 @@ import type { SavedFile } from "@/bindings/SavedFile";
 import type { Site } from "@/bindings/Site";
 import { Alert } from "@mtg-art/ui/alert";
 import { EmptyState } from "@mtg-art/ui/empty-state";
-import {
-  MenuContent,
-  MenuContextTrigger,
-  MenuItem,
-  MenuItemGroup,
-  MenuRoot,
-  MenuSeparator,
-} from "@mtg-art/ui/menu";
+import { MenuContent, MenuItem, MenuItemGroup, MenuRoot, MenuTrigger } from "@mtg-art/ui/menu";
 import { ProgressBar, ProgressLabel, ProgressRoot, ProgressValueText } from "@mtg-art/ui/progress";
 import { ScrollArea } from "@mtg-art/ui/scroll-area";
 import { SegmentedControl } from "@mtg-art/ui/segmented-control";
@@ -78,7 +75,11 @@ const SOURCE_LABELS: Record<ArtSource, string> = {
 type Filter = "all" | "failed" | ArtSource;
 
 /** The table's filters, each with the jobs it shows. */
-const FILTERS: { value: Filter; label: string; matches: (status: JobStatus) => boolean }[] = [
+const FILTERS: {
+  value: Filter;
+  label: string;
+  matches: (status: JobStatus) => boolean;
+}[] = [
   { value: "all", label: "All", matches: () => true },
   { value: "failed", label: "Failed", matches: (status) => isFailed(status) },
   ...(["scryfall", "mtgpics", "web"] as const).map((source) => ({
@@ -88,215 +89,56 @@ const FILTERS: { value: Filter; label: string; matches: (status: JobStatus) => b
   })),
 ];
 
-/** The narrowest the Saved column gets, however short the list's names: room
- * for a failed card's reason over two lines. */
-const SAVED_MIN_WIDTH = "14rem";
-
-/** Room at the table's end and bottom for the scroll area's scrollbars, which
- * are drawn over its edges rather than beside them. */
+/** Room at the table's end for the scroll area's scrollbar, which is drawn over
+ * its edge rather than beside it. */
 const SCROLLBAR_ROOM = "10px";
 
-/** A Saved cell's padding (0.5rem at its start, 10px at its end) and a little to
- * spare, in rem: what it holds besides a line and that line's buttons. */
-const SAVED_PADDING_REM = 1.375;
+/** How far an artist's line is set in, in rem, to line up with its source
+ * button's text. */
+const ARTIST_INSET_REM = 0.5;
 
-/** How much of a Saved line its buttons take, in rem: each is 1.5rem, after a
- * 0.25rem gap. */
-function actionsWidthRem(file: SavedFile, searchMtgpicsArt: boolean): number {
-  const count = actionCount(file, searchMtgpicsArt);
-  return count > 0 ? count * 1.5 + 0.25 : 0;
+/** The table's columns' widths: the status mark and the thumbnail at their own,
+ * the Card column a share of the table, and Image the rest. The table is always
+ * as wide as the panel, never wider, so it never scrolls sideways. */
+const COLUMNS = {
+  /** A failed, partly done or cancelled card's mark. */
+  status: "2rem",
+  /** A thumbnail and its cell's padding. */
+  art: "5rem",
+  /** A file's name over two lines, beside its row's two buttons. */
+  card: "35%",
+};
+
+/** How wide an Image cell must be to hold a source button and the six buttons
+ * that look for a larger copy on one line. Below it, they fold into a menu. */
+const INLINE_SEARCHES_WIDTH = "20rem";
+
+/** A saved file's name, without its folder or extension, as the Card column shows it. */
+function fileStem(path: string): string {
+  const name = path.split(/[\\/]/).pop() ?? path;
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(0, dot) : name;
 }
 
-/** What a Card cell holds besides its text, in rem: its padding, and a little to spare. */
-const CARD_EXTRAS_REM = 1.25;
-
-function remInPixels(): number {
-  return parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+/** Where a saved file came from and its size in pixels, as its source button reads. */
+function sourceLine(file: SavedFile): string {
+  return `${SOURCE_LABELS[file.source]} · ${imageSize(file)}`;
 }
 
-/** Sizes the Card column, whose header gets the returned ref: a fifth of the
- * table, but never narrower than the longest card in the list, `cardWidth`
- * pixels wide over two lines, needs. A table laid out `fixed` ignores a column's
- * `min-width`, and a `max()` of a percentage in its `width`, so the width is
- * worked out here and set straight on the header as the table resizes, before
- * the browser paints. */
-function useCardColumn(cardWidth: number): (header: HTMLElement | null) => () => void {
-  const header = useRef<HTMLElement | null>(null);
-  const minimum = useRef(cardWidth);
-
-  const update = useCallback(() => {
-    const table = header.current?.closest("table");
-    if (!header.current || !table) return;
-    const least = minimum.current + CARD_EXTRAS_REM * remInPixels();
-    header.current.style.width = `${Math.max(table.offsetWidth * 0.2, least)}px`;
-  }, []);
-
-  useLayoutEffect(() => {
-    minimum.current = cardWidth;
-    update();
-  }, [cardWidth, update]);
-
-  return useCallback(
-    (element: HTMLElement | null) => {
-      const table = element?.closest("table");
-      if (!element || !table) return () => {};
-      header.current = element;
-      const observer = new ResizeObserver(update);
-      observer.observe(table);
-      return () => {
-        observer.disconnect();
-        header.current = null;
-      };
-    },
-    [update],
-  );
+/** A saved file's size in pixels, or a dash when its header couldn't be read. */
+function imageSize(file: SavedFile): string {
+  return file.size ? `${file.size.width} × ${file.size.height}` : "—";
 }
 
-/** The table's narrowest width, so that every card and artist name in the list
- * fits a line of its own beside its row's buttons in the Saved column, the widest
- * `nameWidth` pixels with them, and the Card column is as wide as `cardWidth`
- * asks: the Art, Status and Image columns' fixed widths (5rem, 8rem and 7rem),
- * Saved's, and Card's, which is either a fifth of the table (so the rest is the
- * other 80%) or its own minimum. Below it, the table scrolls sideways. */
-function tableMinWidth(nameWidth: number, cardWidth: number): string {
-  const saved = `max(${SAVED_MIN_WIDTH}, ${nameWidth}px + ${SAVED_PADDING_REM}rem)`;
-  const card = `${cardWidth}px + ${CARD_EXTRAS_REM}rem`;
-  return `max((20rem + ${saved}) / 0.8, 20rem + ${saved} + ${card})`;
-}
-
-/** The narrowest `text` can be, `measure` giving a line's width, and still fit
- * two lines: the better of its splits between words, or one line if it has one
- * word. The browser fills the first line as full as it can, which only leaves
- * less for the second, so at this width it never takes three. */
-function twoLineWidth(text: string, measure: (line: string) => number): number {
-  const words = text.split(" ");
-  let best = measure(text);
-  for (let split = 1; split < words.length; split++) {
-    const first = measure(words.slice(0, split).join(" "));
-    const second = measure(words.slice(split).join(" "));
-    best = Math.min(best, Math.max(first, second));
-  }
-  return Math.ceil(best);
-}
-
-/** The widest any of `labels` is over two lines, in the font of the element
- * given the returned ref; measured again when the labels change, and once the
- * page's fonts have loaded. */
-function useTwoLineWidth(labels: string[]): [number, React.RefObject<HTMLParagraphElement | null>] {
-  const probe = useRef<HTMLParagraphElement | null>(null);
-  const [width, setWidth] = useState(0);
-  const key = labels.join("\n");
-
-  useLayoutEffect(() => {
-    let current = true;
-    const measureAll = () => {
-      const element = probe.current;
-      const context = document.createElement("canvas").getContext("2d");
-      if (!current || !element || !context) return;
-      const style = getComputedStyle(element);
-      context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-      const measure = (line: string) => context.measureText(line).width;
-      setWidth(Math.max(0, ...key.split("\n").map((label) => twoLineWidth(label, measure))));
-    };
-    measureAll();
-    void document.fonts.ready.then(measureAll);
-    return () => {
-      current = false;
-    };
-  }, [key]);
-
-  return [width, probe];
-}
-
-/** A saved file's card and artist, on one line. */
-function savedLine(file: SavedFile): string {
-  return `${file.face} · ${file.artist}`;
+/** A saved file's artist, after its face's name when its row has more than one
+ * image, so each is still named. */
+function artistLine(file: SavedFile, manyImages: boolean): string {
+  return manyImages ? `${file.face} · ${file.artist}` : file.artist;
 }
 
 /** Every file the run has saved. */
 function savedFiles(jobs: JobView[]): SavedFile[] {
-  return jobs.flatMap(({ status }) => (status.state === "done" ? status.files : []));
-}
-
-/** Reports the width of the element it's given, now and whenever it changes. */
-function useWidth(): [number, (element: HTMLElement | null) => () => void] {
-  const [width, setWidth] = useState(0);
-  const ref = useCallback((element: HTMLElement | null) => {
-    if (!element) return () => {};
-    const observer = new ResizeObserver(() => setWidth(element.offsetWidth));
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-  return [width, ref];
-}
-
-type Ref = (element: HTMLElement | null) => () => void;
-
-/** Marks the table `data-stacked` once the widest card-and-artist line, with its
- * row's buttons, no longer fits the Saved column; every row then puts its card
- * and artist on a line each,
- * so the rows stay alike. Returns refs for the Saved column's header and for the
- * sizer of those lines. The mark is set straight on the table as either resizes,
- * before the browser paints, rather than by rendering again a frame later, so
- * the rows change over without a flicker. */
-function useStacked(): [header: Ref, lines: Ref] {
-  const elements = useRef<{ header?: HTMLElement; lines?: HTMLElement }>({});
-
-  const observe = useCallback((key: "header" | "lines", element: HTMLElement | null) => {
-    if (!element) return () => {};
-    elements.current[key] = element;
-    const observer = new ResizeObserver(() => {
-      const { header, lines } = elements.current;
-      const table = header?.closest("table");
-      if (!header || !lines || !table) return;
-      const room = header.offsetWidth - SAVED_PADDING_REM * remInPixels();
-      table.toggleAttribute("data-stacked", lines.offsetWidth > room);
-    });
-    observer.observe(element);
-    return () => {
-      observer.disconnect();
-      delete elements.current[key];
-    };
-  }, []);
-
-  const header = useCallback(
-    (element: HTMLElement | null) => observe("header", element),
-    [observe],
-  );
-  const lines = useCallback((element: HTMLElement | null) => observe("lines", element), [observe]);
-  return [header, lines];
-}
-
-/** A line of a Saved cell to measure: its text, and the room its row's buttons take. */
-interface SizedLine {
-  text: string;
-  actionsRem: number;
-}
-
-/** The given lines, out of sight, one to a line, each followed by the room its
- * buttons take: as wide as the widest. */
-function Sizer({ lines, ref }: { lines: SizedLine[]; ref: Ref }) {
-  const unique = new Map(lines.map((line) => [`${line.actionsRem} ${line.text}`, line]));
-  return (
-    <Box
-      ref={ref}
-      aria-hidden
-      position="absolute"
-      visibility="hidden"
-      pointerEvents="none"
-      w="max-content"
-      h="0"
-      overflow="hidden"
-      fontSize="sm"
-      whiteSpace="nowrap"
-    >
-      {[...unique].map(([key, line]) => (
-        <Box key={key} pe={`${line.actionsRem}rem`}>
-          {line.text}
-        </Box>
-      ))}
-    </Box>
-  );
+  return jobs.flatMap((job) => (job.status.state === "done" ? job.status.files : []));
 }
 
 /** How many placeholder rows the table shows while the run is planned. */
@@ -307,11 +149,6 @@ export function RunView() {
   const outputDir = useSettings((state) => state.settings?.outputDir);
   const sending = useCardAnvil((state) => state.sending > 0);
   const [filter, setFilter] = useState<Filter>("all");
-  const [nameWidth, measureNames] = useWidth();
-  const [savedHeader, lineSizer] = useStacked();
-  const searchMtgpicsArt = useSettings((state) => state.settings?.searchMtgpicsArt ?? false);
-  const [cardWidth, cardProbe] = useTwoLineWidth(jobs.map((job) => job.label));
-  const cardHeader = useCardColumn(cardWidth);
 
   if (jobs.length === 0 && !error && !running) {
     return (
@@ -440,65 +277,23 @@ export function RunView() {
         </Stack>
       )}
 
-      <Sizer
-        ref={measureNames}
-        lines={files.flatMap((file) => {
-          const actionsRem = actionsWidthRem(file, searchMtgpicsArt);
-          return [
-            { text: file.face, actionsRem },
-            { text: file.artist, actionsRem },
-          ];
-        })}
-      />
-      <Sizer
-        ref={lineSizer}
-        lines={files.map((file) => ({
-          text: savedLine(file),
-          actionsRem: actionsWidthRem(file, searchMtgpicsArt),
-        }))}
-      />
-      {/* Set like the Card column's names, for useTwoLineWidth to measure them in. */}
-      <Text
-        ref={cardProbe}
-        aria-hidden
-        position="absolute"
-        visibility="hidden"
-        textStyle="sm"
-        fontWeight="medium"
-      />
-
-      {/* Below its minimum width the table scrolls sideways rather than squeezing. */}
-      <ScrollArea
-        flex="1"
-        minH="0"
-        orientation="both"
-        borderWidth="1px"
-        rounded="md"
-        contentProps={{ pb: SCROLLBAR_ROOM }}
-      >
+      <ScrollArea flex="1" minH="0" borderWidth="1px" rounded="md">
+        {/* No header: a row's thumbnail, file name and source say what each column is. */}
         <Table.Root
           size="sm"
-          stickyHeader
           interactive
           tableLayout="fixed"
-          minW={tableMinWidth(nameWidth, cardWidth)}
+          w="full"
+          aria-label="Cards"
           aria-busy={starting}
         >
-          <Table.Header>
-            <Table.Row>
-              <Table.ColumnHeader w="20">
-                <VisuallyHidden>Art</VisuallyHidden>
-              </Table.ColumnHeader>
-              {/* Sized by useCardColumn. */}
-              <Table.ColumnHeader ref={cardHeader}>Card</Table.ColumnHeader>
-              <Table.ColumnHeader w="32">Status</Table.ColumnHeader>
-              <Table.ColumnHeader w="28">Image</Table.ColumnHeader>
-              {/* Saved takes the width left over, never less than tableMinWidth leaves it. */}
-              <Table.ColumnHeader ref={savedHeader} pe={SCROLLBAR_ROOM}>
-                Saved
-              </Table.ColumnHeader>
-            </Table.Row>
-          </Table.Header>
+          <Table.ColumnGroup>
+            <Table.Column w={COLUMNS.status} />
+            <Table.Column w={COLUMNS.art} />
+            <Table.Column w={COLUMNS.card} />
+            {/* Image takes the width left over. */}
+            <Table.Column />
+          </Table.ColumnGroup>
           <Table.Body>
             {starting
               ? Array.from({ length: PLACEHOLDER_ROWS }, (_, index) => (
@@ -565,24 +360,31 @@ function Lines({
 const JobRow = memo(function JobRow({ job }: { job: JobView }) {
   const { status } = job;
   const lines = rowLines(job);
-  const files = status.state === "done" ? status.files : [];
+  const manyImages = lines.length > 1;
+  const first = status.state === "done" ? status.files[0] : undefined;
 
-  const row = (
+  return (
     <Table.Row>
+      <Table.Cell pe="0" verticalAlign="top">
+        <StatusMark status={status} />
+      </Table.Cell>
       <Table.Cell>
         <Lines lines={lines}>{(line) => <Thumbnail line={line} />}</Lines>
       </Table.Cell>
       <Table.Cell>
-        {/* The column is always wide enough for this to fit two lines (see useCardColumn). */}
-        <Text fontWeight="medium" lineClamp={2}>
-          {job.label}
-        </Text>
-      </Table.Cell>
-      <Table.Cell>
-        <StatusBadge status={status} />
-      </Table.Cell>
-      <Table.Cell>
-        <Lines lines={lines}>{(line) => <ImageInfo line={line} />}</Lines>
+        <Lines lines={lines}>
+          {(line, index) => (
+            <HStack gap="1" flex="1" minW="0">
+              <CardName job={job} line={line} index={index} />
+              {first && index === 0 && (
+                <HStack gap="0" flexShrink="0">
+                  <RevealRowFile job={job} file={first} />
+                  <SendRowToCardAnvil job={job} />
+                </HStack>
+              )}
+            </HStack>
+          )}
+        </Lines>
       </Table.Cell>
       <Table.Cell pe={SCROLLBAR_ROOM}>
         <Lines lines={lines}>
@@ -595,41 +397,121 @@ const JobRow = memo(function JobRow({ job }: { job: JobView }) {
                 </Text>
               </Tooltip>
             ) : (
-              <SavedLine job={job.id} line={line} />
+              <ImageLine job={job.id} line={line} manyImages={manyImages} />
             )
           }
         </Lines>
       </Table.Cell>
     </Table.Row>
   );
-  // A row with saved art opens its menu anywhere on it.
-  return files.length > 0 ? (
-    <RowMenu job={job.id} files={files}>
-      {row}
-    </RowMenu>
-  ) : (
-    row
-  );
 });
+
+/** A line's name in the Card column: the file it saved, the face it found no
+ * art for, or, for a card that failed or was cancelled, its label. Cut short
+ * after two lines; the thumbnail's tooltip has the whole path. */
+function CardName({ job, line, index }: { job: JobView; line: Line; index: number }) {
+  switch (line.kind) {
+    case "waiting":
+      return (
+        <Box flex="1">
+          <TextPlaceholder active={line.active} w="40" />
+        </Box>
+      );
+    case "saved":
+      return (
+        <Text flex="1" minW="0" fontWeight="medium" lineClamp={2}>
+          {fileStem(line.file.path)}
+        </Text>
+      );
+    case "missing":
+      return (
+        <Text flex="1" minW="0" color="fg.muted" lineClamp={2}>
+          {line.face}
+        </Text>
+      );
+    case "none":
+      return index === 0 ? (
+        <Text flex="1" minW="0" fontWeight="medium" lineClamp={2}>
+          {job.label}
+        </Text>
+      ) : null;
+  }
+}
+
+/** How a status that needs pointing out is marked: failed, partly done or cancelled. */
+function statusMark(status: JobStatus): { icon: IconType; color: string; label: string } | null {
+  switch (status.state) {
+    case "failed":
+      return { icon: LuCircleX, color: "fg.error", label: "Failed" };
+    case "done":
+      return status.missing.length > 0
+        ? { icon: LuTriangleAlert, color: "fg.warning", label: "Partly done" }
+        : null;
+    case "cancelled":
+      return { icon: LuBan, color: "fg.muted", label: "Cancelled" };
+    default:
+      return null;
+  }
+}
+
+/** A row's status, as an icon level with its first line, when it needs pointing
+ * out. A card still under way shows placeholders instead, and a done one nothing. */
+function StatusMark({ status }: { status: JobStatus }) {
+  const mark = statusMark(status);
+  if (!mark) return null;
+  const { icon: Icon, color, label } = mark;
+  return (
+    <Center h={LINE}>
+      <Tooltip content={label}>
+        <Center color={color}>
+          <Icon aria-hidden />
+          <VisuallyHidden>{label}</VisuallyHidden>
+        </Center>
+      </Tooltip>
+    </Center>
+  );
+}
+
+/** A row's button that shows its art in its folder, beside its Card Anvil
+ * button as Open folder is beside Send to Card Anvil above the table. */
+function RevealRowFile({ job, file }: { job: JobView; file: SavedFile }) {
+  async function reveal() {
+    try {
+      await api.revealFile(file.path);
+    } catch (cause) {
+      showError("Couldn't show the file", cause);
+    }
+  }
+  return (
+    <Tooltip content="Show this card's art in its folder">
+      <IconButton
+        size="2xs"
+        variant="ghost"
+        aria-label={`Show ${job.label} in its folder`}
+        onClick={() => void reveal()}
+      >
+        <LuFolderOpen />
+      </IconButton>
+    </Tooltip>
+  );
+}
 
 /** A row the shape of a job's, while the run is planned. */
 function PlaceholderRow() {
   return (
     <Table.Row>
+      <Table.Cell pe="0" />
       <Table.Cell>
         <Skeleton w="16" h={LINE} rounded="sm" />
       </Table.Cell>
       <Table.Cell>
         <Skeleton h="4" w="80%" />
       </Table.Cell>
-      <Table.Cell>
-        <Skeleton h="5" w="16" />
-      </Table.Cell>
-      <Table.Cell>
-        <Skeleton h="4" w="20" />
-      </Table.Cell>
       <Table.Cell pe={SCROLLBAR_ROOM}>
-        <Skeleton h="4" w="60%" />
+        <Stack gap="2">
+          <Skeleton h="4" w="32" />
+          <Skeleton h="3" w="24" />
+        </Stack>
       </Table.Cell>
     </Table.Row>
   );
@@ -651,25 +533,30 @@ function Thumbnail({ line }: { line: Line }) {
       );
     case "saved":
       return (
-        <Box asChild w="16" h={LINE} rounded="sm" focusRing="outside">
-          <button
-            type="button"
-            aria-label={`Show ${line.file.face}'s art in its folder`}
-            onClick={() => void api.revealFile(line.file.path)}
-          >
-            <Image
-              src={convertFileSrc(line.file.path)}
-              alt=""
-              w="full"
-              maxW="none"
-              h="full"
-              objectFit="cover"
-              rounded="sm"
-              loading="lazy"
-              cursor="pointer"
-            />
-          </button>
-        </Box>
+        <Tooltip
+          content={<Text wordBreak="break-all">{line.file.path}</Text>}
+          contentProps={{ maxW: "md" }}
+        >
+          <Box asChild w="16" h={LINE} rounded="sm" focusRing="outside">
+            <button
+              type="button"
+              aria-label={`Show ${line.file.face}'s art in its folder`}
+              onClick={() => void api.revealFile(line.file.path)}
+            >
+              <Image
+                src={convertFileSrc(line.file.path)}
+                alt=""
+                w="full"
+                maxW="none"
+                h="full"
+                objectFit="cover"
+                rounded="sm"
+                loading="lazy"
+                cursor="pointer"
+              />
+            </button>
+          </Box>
+        </Tooltip>
       );
     case "missing":
     case "none":
@@ -681,84 +568,32 @@ function Thumbnail({ line }: { line: Line }) {
   }
 }
 
-/** Where a line's image came from, over its size in pixels. */
-function ImageInfo({ line }: { line: Line }) {
+/** A line's image: where it came from and its size, to choose another source
+ * from, with what else can be done with it; and its artist below. */
+function ImageLine({ job, line, manyImages }: { job: number; line: Line; manyImages: boolean }) {
   switch (line.kind) {
     case "waiting":
-      return <TextPlaceholder active={line.active} w="20" />;
-    case "saved": {
-      const { source, size } = line.file;
       return (
-        <Stack gap="0" minW="0">
-          <Text fontSize="xs" color="fg.muted" truncate>
-            {SOURCE_LABELS[source]}
-          </Text>
-          <Tooltip content="Width × height, in pixels" disabled={!size}>
-            <Text fontSize="sm" fontVariantNumeric="tabular-nums" whiteSpace="nowrap">
-              {size ? `${size.width} × ${size.height}` : "—"}
-            </Text>
-          </Tooltip>
+        <Stack gap="2" flex="1">
+          <TextPlaceholder active={line.active} w="32" />
+          <TextPlaceholder active={line.active} w="24" />
         </Stack>
       );
-    }
-    case "missing":
-    case "none":
-      return null;
-  }
-}
-
-/** In a stacked table, a card's and artist's names each take a line... */
-const STACKED_NAME = {
-  "[data-stacked] &": { display: "block", overflow: "hidden", textOverflow: "ellipsis" },
-};
-/** ...and the dot between them is left for screen readers. */
-const STACKED_DOT = { "[data-stacked] &": { srOnly: true } };
-
-/** A line's saved file, to show in its folder, with what else can be done with it:
- * its card and artist on one line, or on a line each when the table is stacked. */
-function SavedLine({ job, line }: { job: number; line: Line }) {
-  switch (line.kind) {
-    case "waiting":
-      return <TextPlaceholder active={line.active} w="60%" />;
     case "saved": {
       const { file } = line;
       return (
-        <HStack flex="1" minW="0" gap="1">
-          <Tooltip
-            content={
-              <>
-                <Text wordBreak="break-all">{file.path}</Text>
-                <Text mt="1">
-                  Click to show it in its folder, or right-click the row for its other sources
-                </Text>
-              </>
-            }
-            contentProps={{ maxW: "md" }}
-          >
-            {/* The column is never too narrow for either name on a line of its
-                own (see tableMinWidth), so they're cut short only as a last resort. */}
-            <Box
-              asChild
-              display="block"
-              flex="1"
-              minW="0"
-              p="0"
-              fontSize="sm"
-              truncate
-              cursor="pointer"
-              textAlign="start"
-              rounded="sm"
-              focusRing="outside"
-            >
-              <button type="button" onClick={() => void api.revealFile(file.path)}>
-                <chakra.span css={STACKED_NAME}>{file.face}</chakra.span>{" "}
-                <chakra.span css={STACKED_DOT}>·</chakra.span>{" "}
-                <chakra.span css={STACKED_NAME}>{file.artist}</chakra.span>
-              </button>
-            </Box>
-          </Tooltip>
-          <FileAction job={job} file={file} />
-        </HStack>
+        // FileAction's buttons fold into a menu when this is narrower than INLINE_SEARCHES_WIDTH.
+        <Stack gap="0.5" flex="1" minW="0" containerType="inline-size">
+          <HStack gap="1" minW="0">
+            <SourceMenu job={job} file={file} />
+            <Spacer />
+            <FileAction job={job} file={file} />
+          </HStack>
+          {/* Cut short only if a face's name and artist outrun the column. */}
+          <Text fontSize="xs" color="fg.muted" ps={`${ARTIST_INSET_REM}rem`} truncate>
+            {artistLine(file, manyImages)}
+          </Text>
+        </Stack>
       );
     }
     case "missing":
@@ -772,113 +607,114 @@ function SavedLine({ job, line }: { job: number; line: Line }) {
   }
 }
 
-/** What a choice in a row's menu does. */
-type RowAction =
-  | { kind: "reveal"; file: SavedFile }
-  | { kind: "use"; file: SavedFile; known: KnownSource };
-
-/** The value of a row's menu item that sends its art to Card Anvil. */
-const SEND_TO_CARD_ANVIL = "send-to-card-anvil";
-
-/** A row's right-click menu: for each saved image, the places its art is known
- * to be, to save it again from one, and a way to show it in its folder; and a way
- * to send the row's art to Card Anvil. */
-function RowMenu({
-  job,
-  files,
-  children,
-}: {
-  job: number;
-  files: SavedFile[];
-  children: React.ReactNode;
-}) {
-  // Per file, where its art is known to be; `null` while they're asked for.
-  const [known, setKnown] = useState<KnownSource[][] | null>(null);
-  const actions = new Map<string, RowAction>();
+/** A saved image's source and size, as a button that opens the places its art
+ * is known to be, to save it again from one. */
+function SourceMenu({ job, file }: { job: number; file: SavedFile }) {
+  // Where its art is known to be; `null` while they're asked for.
+  const [known, setKnown] = useState<KnownSource[] | null>(null);
+  const choices = new Map<string, KnownSource>();
 
   async function load() {
     setKnown(null);
-    setKnown(await Promise.all(files.map((file) => artSources(job, file.faceIndex))));
+    setKnown(await artSources(job, file.faceIndex));
   }
 
-  const groups = files.map((file, position) => {
-    const reveal = `${file.faceIndex}:reveal`;
-    actions.set(reveal, { kind: "reveal", file });
-    const sources = known?.[position];
-    return (
-      <MenuItemGroup
-        key={file.faceIndex}
-        title={files.length > 1 ? `${file.face}: use the art from` : "Use the art from"}
-      >
-        {sources === undefined ? (
-          <MenuItem value={`${file.faceIndex}:loading`} disabled>
-            <Spinner size="xs" /> Looking…
-          </MenuItem>
-        ) : (
-          sources.map((source, index) => {
-            const value = `${file.faceIndex}:${index}`;
-            actions.set(value, { kind: "use", file, known: source });
-            return (
-              <MenuItem key={value} value={value} disabled={source.current}>
-                <Stack gap="0">
-                  <Text>
-                    {knownSourceName(source)}
-                    {source.size && ` · ${source.size.width} × ${source.size.height}`}
-                    {source.current && " (saved now)"}
-                  </Text>
-                  {source.site && (
-                    <Text fontSize="xs" color="fg.muted">
-                      Found from {SITE_NAMES[source.site]}
-                    </Text>
-                  )}
-                </Stack>
-              </MenuItem>
-            );
-          })
-        )}
-        <MenuItem value={reveal}>Show in folder</MenuItem>
-      </MenuItemGroup>
-    );
-  });
-
   return (
+    // Only mounted while open: a long list has a menu per image.
     <MenuRoot
+      lazyMount
+      unmountOnExit
       onOpenChange={(event) => {
         if (event.open) void load();
       }}
       onSelect={(event) => {
-        if (event.value === SEND_TO_CARD_ANVIL) void sendToCardAnvil([job]);
-        const action = actions.get(event.value);
-        if (action?.kind === "reveal") void api.revealFile(action.file.path);
-        if (action?.kind === "use") void saveArtFrom(job, action.file.faceIndex, action.known);
+        const choice = choices.get(event.value);
+        if (choice) void saveArtFrom(job, file.faceIndex, choice);
       }}
     >
-      <MenuContextTrigger asChild>{children}</MenuContextTrigger>
+      <MenuTrigger asChild>
+        <Button
+          size="2xs"
+          variant="ghost"
+          fontVariantNumeric="tabular-nums"
+          fontWeight="normal"
+          minW="0"
+          aria-label={`${sourceLine(file)}: choose where ${file.face}'s art comes from`}
+        >
+          {/* Cut short when the column is too narrow for it and the buttons after it. */}
+          <Box as="span" truncate>
+            <span>{SOURCE_LABELS[file.source]}</span> · <span>{imageSize(file)}</span>
+          </Box>
+          <LuChevronDown />
+        </Button>
+      </MenuTrigger>
       <MenuContent>
-        {groups.flatMap((group, index) =>
-          index === 0 ? [group] : [<MenuSeparator key={`separator-${index}`} />, group],
-        )}
-        <MenuSeparator />
-        <SendToCardAnvilItem />
+        <MenuItemGroup title="Use the art from">
+          {known === null ? (
+            <MenuItem value="loading" disabled>
+              <Spinner size="xs" /> Looking…
+            </MenuItem>
+          ) : (
+            known.map((source, index) => {
+              const value = String(index);
+              choices.set(value, source);
+              return (
+                <MenuItem key={value} value={value} disabled={source.current}>
+                  <Box w="4" flexShrink="0" aria-hidden>
+                    {source.current && <LuCheck />}
+                  </Box>
+                  <Stack gap="0">
+                    <Text>
+                      {knownSourceName(source)}
+                      {source.size && ` · ${source.size.width} × ${source.size.height}`}
+                      {source.current && " (saved now)"}
+                    </Text>
+                    {source.site && (
+                      <Text fontSize="xs" color="fg.muted">
+                        Found from {SITE_NAMES[source.site]}
+                      </Text>
+                    )}
+                  </Stack>
+                </MenuItem>
+              );
+            })
+          )}
+        </MenuItemGroup>
       </MenuContent>
     </MenuRoot>
   );
 }
 
-/** A row menu's item that sends the row's art to Card Anvil, off while a send is on its way.
- * Its own component, so a send re-renders the open menu's item and not every row's menu. */
-function SendToCardAnvilItem() {
+/** A row's button that sends its art alone to Card Anvil, off while a send is on
+ * its way. Its own component, so a send re-renders these buttons and not every row. */
+function SendRowToCardAnvil({ job }: { job: JobView }) {
   const sending = useCardAnvil((state) => state.sending > 0);
   return (
-    <MenuItem value={SEND_TO_CARD_ANVIL} disabled={sending}>
-      <LuAnvil /> Send to Card Anvil
-    </MenuItem>
+    <Tooltip content="Send this card's art to Card Anvil">
+      <IconButton
+        size="2xs"
+        variant="ghost"
+        aria-label={`Send ${job.label} to Card Anvil`}
+        disabled={sending}
+        onClick={() => void sendToCardAnvil([job.id])}
+      >
+        <LuAnvil />
+      </IconButton>
+    </Tooltip>
   );
 }
 
 /** The places a larger copy of Scryfall's art can be looked for, by logo. */
-const SITES: { site: Site; icon: IconType; tip: (file: SavedFile) => string }[] = [
-  { site: "lens", icon: SiGooglelens, tip: () => "Search Google Lens for this art" },
+const SITES: {
+  site: Site;
+  icon: IconType;
+  tip: (file: SavedFile) => string;
+}[] = [
+  {
+    site: "lens",
+    icon: SiGooglelens,
+    tip: () => "Search Google Lens for this art",
+  },
   {
     site: "artstation",
     icon: SiArtstation,
@@ -889,9 +725,21 @@ const SITES: { site: Site; icon: IconType; tip: (file: SavedFile) => string }[] 
     icon: SiDeviantart,
     tip: (file) => `Look for ${file.artist} on DeviantArt`,
   },
-  { site: "pixiv", icon: SiPixiv, tip: (file) => `Look for ${file.artist} on Pixiv` },
-  { site: "instagram", icon: SiInstagram, tip: (file) => `Look for ${file.artist} on Instagram` },
-  { site: "website", icon: LuGlobe, tip: (file) => `Open ${file.artist}'s website` },
+  {
+    site: "pixiv",
+    icon: SiPixiv,
+    tip: (file) => `Look for ${file.artist} on Pixiv`,
+  },
+  {
+    site: "instagram",
+    icon: SiInstagram,
+    tip: (file) => `Look for ${file.artist} on Instagram`,
+  },
+  {
+    site: "website",
+    icon: LuGlobe,
+    tip: (file) => `Open ${file.artist}'s website`,
+  },
 ];
 
 /** Whether a saved image gets the buttons to look for a larger copy of its art. */
@@ -904,33 +752,20 @@ function opensPage(file: SavedFile): boolean {
   return file.source === "web" && Boolean(file.page);
 }
 
-/** How many buttons FileAction shows for a saved image. */
-function actionCount(file: SavedFile, searchMtgpicsArt: boolean): number {
-  if (searchesForCopy(file, searchMtgpicsArt)) return SITES.length;
-  return opensPage(file) ? 1 : 0;
-}
-
 /** What can be done with a saved image beyond showing it: look for a larger
  * copy of Scryfall's art, or open the page a found image came from. */
 function FileAction({ job, file }: { job: number; file: SavedFile }) {
   const searchMtgpicsArt = useSettings((state) => state.settings?.searchMtgpicsArt ?? false);
   if (searchesForCopy(file, searchMtgpicsArt)) {
     return (
-      <HStack gap="0">
-        {SITES.map(({ site, icon: Icon, tip }) => (
-          <Tooltip key={site} content={tip(file)}>
-            <IconButton
-              size="2xs"
-              variant="ghost"
-              aria-label={`${tip(file)}, for ${file.face}`}
-              onClick={() => void findLargerCopy(job, file.faceIndex, site)}
-            >
-              {/* Simple Icons' logos are role="img"; the button's label names them. */}
-              <Icon aria-hidden />
-            </IconButton>
-          </Tooltip>
-        ))}
-      </HStack>
+      <>
+        <HStack gap="0" flexShrink="0" css={{ [NARROW]: { display: "none" } }}>
+          <SiteButtons job={job} file={file} />
+        </HStack>
+        <Box flexShrink="0" css={{ [WIDE]: { display: "none" } }}>
+          <SitesMenu job={job} file={file} />
+        </Box>
+      </>
     );
   }
   if (opensPage(file)) {
@@ -950,32 +785,61 @@ function FileAction({ job, file }: { job: number; file: SavedFile }) {
   return null;
 }
 
-/** How each status is shown: its badge colour and words, and whether it's under way. */
-function statusLook(status: JobStatus): { palette: string; label: string; busy?: boolean } {
-  switch (status.state) {
-    case "queued":
-      return { palette: "gray", label: "Queued" };
-    case "resolving":
-      return { palette: "blue", label: "Looking up", busy: true };
-    case "downloading":
-      return { palette: "blue", label: "Downloading", busy: true };
-    case "done":
-      return status.missing.length > 0
-        ? { palette: "orange", label: "Partly done" }
-        : { palette: "green", label: "Done" };
-    case "failed":
-      return { palette: "red", label: "Failed" };
-    case "cancelled":
-      return { palette: "gray", label: "Cancelled" };
-  }
+/** An Image cell too narrow for the buttons that look for a larger copy on one
+ * line, and one that isn't. The cell's lines are the container. */
+const NARROW = `@container (width < ${INLINE_SEARCHES_WIDTH})`;
+const WIDE = `@container (width >= ${INLINE_SEARCHES_WIDTH})`;
+
+/** A button for each place to look for a larger copy of a saved image's art. */
+function SiteButtons({ job, file }: { job: number; file: SavedFile }) {
+  return SITES.map(({ site, icon: Icon, tip }) => (
+    <Tooltip key={site} content={tip(file)}>
+      <IconButton
+        size="2xs"
+        variant="ghost"
+        aria-label={`${tip(file)}, for ${file.face}`}
+        onClick={() => void findLargerCopy(job, file.faceIndex, site)}
+      >
+        {/* Simple Icons' logos are role="img"; the button's label names them. */}
+        <Icon aria-hidden />
+      </IconButton>
+    </Tooltip>
+  ));
 }
 
-function StatusBadge({ status }: { status: JobStatus }) {
-  const { palette, label, busy } = statusLook(status);
+/** The places to look for a larger copy of a saved image's art, as a menu, for
+ * a column too narrow for a button each. */
+function SitesMenu({ job, file }: { job: number; file: SavedFile }) {
   return (
-    <Badge colorPalette={palette}>
-      {busy && <Spinner size="xs" />} {label}
-    </Badge>
+    // Only mounted while open: a long list has a menu per image.
+    <MenuRoot
+      lazyMount
+      unmountOnExit
+      onSelect={(event) => {
+        const chosen = SITES.find(({ site }) => site === event.value);
+        if (chosen) void findLargerCopy(job, file.faceIndex, chosen.site);
+      }}
+    >
+      <MenuTrigger asChild>
+        <IconButton
+          size="2xs"
+          variant="ghost"
+          aria-label={`Look for a larger copy of ${file.face}'s art`}
+        >
+          <LuSearch />
+        </IconButton>
+      </MenuTrigger>
+      <MenuContent>
+        <MenuItemGroup title="Look for a larger copy">
+          {SITES.map(({ site, icon: Icon, tip }) => (
+            <MenuItem key={site} value={site}>
+              <Icon aria-hidden />
+              {tip(file)}
+            </MenuItem>
+          ))}
+        </MenuItemGroup>
+      </MenuContent>
+    </MenuRoot>
   );
 }
 
