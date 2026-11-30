@@ -647,6 +647,10 @@ export const ImageLines: Story = {
     const artist = canvas.getByText("Christopher Moeller", { selector: "p" });
     await expect(fits(artist)).toBe(true);
     await expect(lineCount(artist)).toBe(1);
+
+    // Card takes the room Image doesn't need, so a file's name stays on one line.
+    const name = canvas.getByText("Karn, Scion of Urza (Chase Stone) [DOM] {1}");
+    await expect(lineCount(name)).toBe(1);
   },
 };
 
