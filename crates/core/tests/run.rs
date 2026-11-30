@@ -754,6 +754,9 @@ fn walk(dir: &Path) -> Vec<String> {
             found.push(path.to_string_lossy().into_owned());
         }
     }
+    // `read_dir`'s order is the file system's: alphabetical on NTFS, but not on
+    // ext4, so CI on Linux would see the same files in another order.
+    found.sort();
     found
 }
 
