@@ -97,21 +97,28 @@ const SCROLLBAR_ROOM = "10px";
  * button's text. */
 const ARTIST_INSET_REM = 0.5;
 
-/** The table's columns' widths: the status mark and the thumbnail at their own,
- * the Card column a share of the table, and Image the rest. The table is always
- * as wide as the panel, never wider, so it never scrolls sideways. */
-const COLUMNS = {
-  /** A failed, partly done or cancelled card's mark. */
-  status: "2rem",
-  /** A thumbnail and its cell's padding. */
-  art: "5rem",
-  /** A file's name over two lines, beside its row's two buttons. */
-  card: "35%",
-};
-
 /** How wide an Image cell must be to hold a source button and the six buttons
  * that look for a larger copy on one line. Below it, they fold into a menu. */
 const INLINE_SEARCHES_WIDTH = "20rem";
+
+/** The table's columns, as each row's grid lays them out: the status mark and
+ * the thumbnail at their own widths; Image as wide as its buttons on one line
+ * (with the page button some images have, and the cell's padding) when there's
+ * room; and Card everything else, so a name wraps as little as it can. In a
+ * narrow window Card keeps its minimum and Image gives way, folding its buttons
+ * into a menu. Every track's size is set by the table's width, never a cell's
+ * content, so separate rows' grids line up. The table is always as wide as the
+ * panel, never wider, so it never scrolls sideways. */
+const COLUMNS = [
+  /** A failed, partly done or cancelled card's mark. */
+  "2rem",
+  /** A thumbnail and its cell's padding. */
+  "5rem",
+  /** A file's name, beside its row's two buttons. */
+  "minmax(12rem, 1fr)",
+  /** A saved image's source button, its buttons and its artist. */
+  `minmax(0, calc(${INLINE_SEARCHES_WIDTH} + 3rem))`,
+].join(" ");
 
 /** A saved file's name, without its folder or extension, as the Card column shows it. */
 function fileStem(path: string): string {
@@ -278,23 +285,17 @@ export function RunView() {
       )}
 
       <ScrollArea flex="1" minH="0" borderWidth="1px" rounded="md">
-        {/* No header: a row's thumbnail, file name and source say what each column is. */}
+        {/* No header: a row's thumbnail, file name and source say what each column is.
+            Each row is a grid (see COLUMNS), so the table and its body are blocks. */}
         <Table.Root
           size="sm"
           interactive
-          tableLayout="fixed"
+          display="block"
           w="full"
           aria-label="Cards"
           aria-busy={starting}
         >
-          <Table.ColumnGroup>
-            <Table.Column w={COLUMNS.status} />
-            <Table.Column w={COLUMNS.art} />
-            <Table.Column w={COLUMNS.card} />
-            {/* Image takes the width left over. */}
-            <Table.Column />
-          </Table.ColumnGroup>
-          <Table.Body>
+          <Table.Body display="block">
             {starting
               ? Array.from({ length: PLACEHOLDER_ROWS }, (_, index) => (
                   <PlaceholderRow key={index} />
@@ -305,6 +306,20 @@ export function RunView() {
       </ScrollArea>
     </Flex>
   );
+}
+
+/** One of the table's rows, its cells laid out by COLUMNS. */
+function Row({ children }: { children: React.ReactNode }) {
+  return (
+    <Table.Row display="grid" gridTemplateColumns={COLUMNS}>
+      {children}
+    </Table.Row>
+  );
+}
+
+/** One of a row's cells. Each is as tall as its row, so their borders line up. */
+function Cell(props: Table.CellProps) {
+  return <Table.Cell minW="0" {...props} />;
 }
 
 /** The height of each of a row's lines, its thumbnail's: one line per image,
@@ -364,14 +379,14 @@ const JobRow = memo(function JobRow({ job }: { job: JobView }) {
   const first = status.state === "done" ? status.files[0] : undefined;
 
   return (
-    <Table.Row>
-      <Table.Cell pe="0" verticalAlign="top">
+    <Row>
+      <Cell pe="0">
         <StatusMark status={status} />
-      </Table.Cell>
-      <Table.Cell>
+      </Cell>
+      <Cell>
         <Lines lines={lines}>{(line) => <Thumbnail line={line} />}</Lines>
-      </Table.Cell>
-      <Table.Cell>
+      </Cell>
+      <Cell>
         <Lines lines={lines}>
           {(line, index) => (
             <HStack gap="1" flex="1" minW="0">
@@ -385,8 +400,8 @@ const JobRow = memo(function JobRow({ job }: { job: JobView }) {
             </HStack>
           )}
         </Lines>
-      </Table.Cell>
-      <Table.Cell pe={SCROLLBAR_ROOM}>
+      </Cell>
+      <Cell pe={SCROLLBAR_ROOM}>
         <Lines lines={lines}>
           {(line, index) =>
             // A failed job's reason, where its art would be.
@@ -401,8 +416,8 @@ const JobRow = memo(function JobRow({ job }: { job: JobView }) {
             )
           }
         </Lines>
-      </Table.Cell>
-    </Table.Row>
+      </Cell>
+    </Row>
   );
 });
 
@@ -499,21 +514,21 @@ function RevealRowFile({ job, file }: { job: JobView; file: SavedFile }) {
 /** A row the shape of a job's, while the run is planned. */
 function PlaceholderRow() {
   return (
-    <Table.Row>
-      <Table.Cell pe="0" />
-      <Table.Cell>
+    <Row>
+      <Cell pe="0" />
+      <Cell>
         <Skeleton w="16" h={LINE} rounded="sm" />
-      </Table.Cell>
-      <Table.Cell>
+      </Cell>
+      <Cell display="flex" alignItems="center">
         <Skeleton h="4" w="80%" />
-      </Table.Cell>
-      <Table.Cell pe={SCROLLBAR_ROOM}>
+      </Cell>
+      <Cell display="flex" alignItems="center" pe={SCROLLBAR_ROOM}>
         <Stack gap="2">
           <Skeleton h="4" w="32" />
           <Skeleton h="3" w="24" />
         </Stack>
-      </Table.Cell>
-    </Table.Row>
+      </Cell>
+    </Row>
   );
 }
 
