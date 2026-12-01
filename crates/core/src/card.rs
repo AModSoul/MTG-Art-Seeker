@@ -42,6 +42,31 @@ pub struct Card {
     pub image_uris: Option<ImageUris>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub card_faces: Vec<CardFace>,
+    /// The cards this one names or makes: its tokens and emblems, the pieces
+    /// of a meld, cards it mentions… and often itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub all_parts: Vec<RelatedPart>,
+}
+
+/// One of [`Card::all_parts`].
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct RelatedPart {
+    /// The related card's Scryfall id.
+    pub id: String,
+    /// `token`, `meld_part`, `meld_result` or `combo_piece`.
+    #[serde(default)]
+    pub component: String,
+    pub name: String,
+    #[serde(default)]
+    pub type_line: String,
+}
+
+impl RelatedPart {
+    /// Whether this is a token or an emblem the card makes. Scryfall calls
+    /// emblems combo pieces, as it does the card itself and cards it mentions.
+    pub fn is_token(&self) -> bool {
+        self.component == "token" || self.type_line.starts_with("Emblem")
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -114,6 +139,19 @@ impl Card {
             .or_else(|| self.card_faces.first()?.illustration_id.as_deref())
     }
 
+    /// The tokens and emblems this card makes. A token or emblem makes none:
+    /// its parts are the cards that make it, and the emblems of cards that
+    /// make tokens like it.
+    pub fn related_tokens(&self) -> impl Iterator<Item = &RelatedPart> {
+        let parts = if self.is_token() { &[][..] } else { &self.all_parts[..] };
+        parts.iter().filter(move |part| part.is_token() && part.id != self.id)
+    }
+
+    /// Whether this is a token or an emblem.
+    pub fn is_token(&self) -> bool {
+        matches!(self.layout.as_str(), "token" | "double_faced_token" | "emblem")
+    }
+
     /// What Scryfall's searches leave out unless asked for extras: tokens,
     /// emblems, planes and schemes, art series, oversized cards, and
     /// memorabilia such as championship decks.
@@ -137,4 +175,47 @@ pub struct CardList {
     pub next_page: Option<String>,
     #[serde(default)]
     pub total_cards: Option<u32>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture_card(name: &str) -> Card {
+        let jsonl = include_str!("../tests/fixtures/default_cards.jsonl");
+        jsonl
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str::<Card>(line).unwrap())
+            .find(|card| card.name == name)
+            .unwrap()
+    }
+
+    fn names<'a>(parts: impl Iterator<Item = &'a RelatedPart>) -> Vec<&'a str> {
+        parts.map(|part| part.name.as_str()).collect()
+    }
+
+    #[test]
+    fn finds_the_tokens_and_emblems_a_card_makes() {
+        // Not the card itself, nor the cards it's a combo piece with.
+        assert_eq!(
+            names(fixture_card("Karn, Scion of Urza").related_tokens()),
+            ["Construct"]
+        );
+        assert_eq!(
+            names(fixture_card("Elspeth, Knight-Errant").related_tokens()),
+            ["Elspeth, Knight-Errant Emblem", "Soldier"]
+        );
+        // Poison counters aren't tokens.
+        assert!(fixture_card("Blightsteel Colossus").related_tokens().next().is_none());
+        // A token names itself, the cards that make it, and the emblems of
+        // cards that make its kind, but makes nothing.
+        assert!(fixture_card("Construct").related_tokens().next().is_none());
+        assert!(fixture_card("Soldier").all_parts.iter().any(RelatedPart::is_token));
+        assert!(fixture_card("Soldier").related_tokens().next().is_none());
+        assert!(fixture_card("Elspeth, Knight-Errant Emblem")
+            .related_tokens()
+            .next()
+            .is_none());
+    }
 }

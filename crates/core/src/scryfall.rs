@@ -18,15 +18,28 @@ pub const COLLECTION_CHUNK: usize = 75;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum Identifier {
-    SetNumber { set: String, collector_number: String },
-    NameSet { name: String, set: String },
-    Name { name: String },
+    /// A printing by its Scryfall id.
+    Id {
+        id: String,
+    },
+    SetNumber {
+        set: String,
+        collector_number: String,
+    },
+    NameSet {
+        name: String,
+        set: String,
+    },
+    Name {
+        name: String,
+    },
 }
 
 impl Identifier {
     /// Whether `card` is what this identifier asked for, as far as can be told.
     fn matches(&self, card: &Card) -> bool {
         match self {
+            Self::Id { id } => card.id.eq_ignore_ascii_case(id),
             Self::SetNumber { set, collector_number } => {
                 card.set.eq_ignore_ascii_case(set) && card.collector_number.eq_ignore_ascii_case(collector_number)
             }
@@ -206,6 +219,9 @@ mod tests {
     #[test]
     fn identifiers_serialize_as_scryfall_expects() {
         let ids = [
+            Identifier::Id {
+                id: "c5eafa38-5333-4ef2-9661-08074c580a32".into(),
+            },
             Identifier::SetNumber {
                 set: "dom".into(),
                 collector_number: "1".into(),
@@ -218,7 +234,7 @@ mod tests {
         ];
         assert_eq!(
             serde_json::to_string(&ids).unwrap(),
-            r#"[{"set":"dom","collector_number":"1"},{"name":"Karn","set":"dom"},{"name":"Karn"}]"#
+            r#"[{"id":"c5eafa38-5333-4ef2-9661-08074c580a32"},{"set":"dom","collector_number":"1"},{"name":"Karn","set":"dom"},{"name":"Karn"}]"#
         );
     }
 

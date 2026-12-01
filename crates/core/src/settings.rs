@@ -51,6 +51,19 @@ pub struct Settings {
     /// Send a download's art to Card Anvil when it finishes with art saved,
     /// unless it was cancelled.
     pub auto_send_to_card_anvil: bool,
+    /// What to do with the tokens and emblems a download's cards make.
+    pub tokens: TokenImport,
+}
+
+/// Whether a download adds the tokens and emblems its cards make.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum TokenImport {
+    /// Ask once the cards are looked up.
+    Ask,
+    Always,
+    Never,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -101,6 +114,7 @@ impl Default for Settings {
             overwrite: true,
             card_anvil_path: None,
             auto_send_to_card_anvil: false,
+            tokens: TokenImport::Ask,
         }
     }
 }
@@ -162,6 +176,7 @@ mod tests {
             auto_send_to_card_anvil: true,
             full_card_for_matches: true,
             full_card_query: "is:showcase".into(),
+            tokens: TokenImport::Always,
             ..Settings::default()
         };
         settings.save(&path).unwrap();
@@ -176,6 +191,7 @@ mod tests {
         assert!(!loaded.auto_send_to_card_anvil);
         assert!(!loaded.full_card_for_matches);
         assert_eq!(loaded.full_card_query, "border:borderless");
+        assert_eq!(loaded.tokens, TokenImport::Ask);
     }
 
     #[test]

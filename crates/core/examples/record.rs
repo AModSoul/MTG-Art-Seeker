@@ -119,7 +119,7 @@ async fn run(setup: &Setup, input: RunInput) -> Vec<RunEvent> {
             .push(event);
     };
     let cancel = CancellationToken::new();
-    let summary = engine::run(&setup.http, input, &setup.settings, local, &cancel, &on_event).await;
+    let summary = engine::run(&setup.http, input, &setup.settings, local, &cancel, None, &on_event).await;
     eprintln!(
         "{} cards in {:.1}s: {} done, {} failed",
         summary.jobs, summary.seconds, summary.done, summary.failed
