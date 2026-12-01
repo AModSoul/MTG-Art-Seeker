@@ -2,6 +2,7 @@ import {
   Box,
   Button,
   Center,
+  Flex,
   HStack,
   IconButton,
   Image,
@@ -9,10 +10,11 @@ import {
   SimpleGrid,
   Stack,
   Text,
+  VisuallyHidden,
 } from "@chakra-ui/react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
-import { LuPackage, LuX } from "react-icons/lu";
+import { LuGrid2X2, LuLayoutList, LuPackage, LuX } from "react-icons/lu";
 import { useShallow } from "zustand/react/shallow";
 
 import { api } from "@/api";
@@ -21,10 +23,12 @@ import type { DeckSummary } from "@/bindings/DeckSummary";
 import { DataListItem, DataListRoot } from "@mtg-art/ui/data-list";
 import { RadioCardItem, RadioCardLabel, RadioCardRoot } from "@mtg-art/ui/radio-card";
 import { ScrollArea } from "@mtg-art/ui/scroll-area";
+import { SegmentedControl } from "@mtg-art/ui/segmented-control";
 import { Skeleton } from "@mtg-art/ui/skeleton";
 import { Tooltip } from "@mtg-art/ui/tooltip";
 import { errorText } from "@/notify";
-import { type PickedDeck, useInput } from "@/store";
+import { type DeckView, type PickedDeck, useInput } from "@/store";
+import { findOption, type Option } from "@/utils/options";
 
 /** How many decks are shown at first, and how many more each "Show more" adds. */
 export const DECK_PAGE = 40;
@@ -32,20 +36,51 @@ export const DECK_PAGE = 40;
 /** How many placeholder tiles stand in for the decks while MTGJSON's list is fetched. */
 const PLACEHOLDER_TILES = 6;
 
-/** The height of a deck's box picture. */
-const BOX_HEIGHT = "40";
+/** How each way of laying out the decks does it: how many to a row, and how big a deck's
+ * box picture is. Its width is "full" in a tile, which it spans, and fixed beside its text
+ * in a list. */
+const LAYOUTS: Record<DeckView, { columns: number; boxH: string; boxW: string }> = {
+  grid: { columns: 2, boxH: "40", boxW: "full" },
+  list: { columns: 1, boxH: "16", boxW: "12" },
+};
 
-/** Every precon MTGJSON lists, two to a row with a picture of its box, and a
- * search above them in Scryfall's words. */
+/** The ways to lay out the decks, as the buttons beside their count name them. */
+const VIEWS: Option<DeckView>[] = [
+  { value: "grid", label: "Grid" },
+  { value: "list", label: "List" },
+];
+
+const VIEW_ICONS: Record<DeckView, React.ReactNode> = {
+  grid: <LuGrid2X2 />,
+  list: <LuLayoutList />,
+};
+
+/** The buttons that lay out the decks, each an icon named for screen readers. */
+const VIEW_ITEMS = VIEWS.map((view) => ({
+  value: view.value,
+  label: (
+    <>
+      {VIEW_ICONS[view.value]}
+      <VisuallyHidden>{view.label}</VisuallyHidden>
+    </>
+  ),
+}));
+
+/** Every precon MTGJSON lists, each with a picture of its box, laid out as the user
+ * chooses, and a search above them in Scryfall's words. */
 export function DeckPicker() {
   // Only its own: what's typed in the card list doesn't draw these again.
-  const { deckQuery, deck, setInput } = useInput(
+  const { deckQuery, deck, savedView, setInput } = useInput(
     useShallow((state) => ({
       deckQuery: state.deckQuery,
       deck: state.deck,
+      savedView: state.deckView,
       setInput: state.setInput,
     })),
   );
+  // What was saved may be a layout there no longer is.
+  const deckView = findOption(VIEWS, savedView) ?? "grid";
+  const layout = LAYOUTS[deckView];
   const [limit, setLimit] = useState(DECK_PAGE);
   const found = useDeckSearch(deckQuery, limit);
 
@@ -62,10 +97,22 @@ export function DeckPicker() {
         fontFamily="mono"
         spellCheck={false}
       />
-      <SearchSummary found={found} />
+      <HStack gap="3">
+        <SegmentedControl
+          size="xs"
+          aria-label="Lay out the decks"
+          value={deckView}
+          items={VIEW_ITEMS}
+          onValueChange={(event) => {
+            const chosen = findOption(VIEWS, event.value);
+            if (chosen) setInput({ deckView: chosen });
+          }}
+        />
+        <SearchSummary found={found} />
+      </HStack>
       {/* Room at the end for the scrollbar, so it doesn't cover the tiles. */}
       <ScrollArea flex="1" minH="0" mx="-1" contentProps={{ ps: "1", pe: "3" }}>
-        {!found.search && !found.error && <PlaceholderTiles />}
+        {!found.search && !found.error && <PlaceholderTiles view={deckView} />}
         {found.search && found.search.decks.length > 0 && (
           <Stack gap="3" pb="1">
             <RadioCardRoot
@@ -83,13 +130,13 @@ export function DeckPicker() {
                   deckFolder: summary.name,
                 });
               }}
-              orientation="vertical"
+              orientation={deckView === "list" ? "horizontal" : "vertical"}
               size="sm"
             >
               <RadioCardLabel srOnly>Precon decks</RadioCardLabel>
-              <SimpleGrid columns={2} gap="2">
+              <SimpleGrid columns={layout.columns} gap="2">
                 {found.search.decks.map((summary) => (
-                  <DeckTile key={summary.fileName} deck={summary} />
+                  <DeckTile key={summary.fileName} deck={summary} view={deckView} />
                 ))}
               </SimpleGrid>
             </RadioCardRoot>
@@ -142,25 +189,70 @@ function SearchSummary({ found }: { found: Found }) {
   );
 }
 
-/** Tiles the shape of the decks', while MTGJSON's list is fetched: a box over
- * two lines of text, in a card's border. */
-function PlaceholderTiles() {
+/** Tiles the shape of the decks', while MTGJSON's list is fetched, laid out as
+ * they'll be: a box and two lines of text, in a card's border. */
+function PlaceholderTiles({ view }: { view: DeckView }) {
+  const layout = LAYOUTS[view];
+  const list = view === "list";
   return (
-    <SimpleGrid columns={2} gap="2" pb="1" aria-hidden>
+    <SimpleGrid columns={layout.columns} gap="2" pb="1" aria-hidden>
       {Array.from({ length: PLACEHOLDER_TILES }, (_, index) => (
-        <Stack key={index} gap="1.5" p="3" borderWidth="1px" rounded="l2">
-          <Skeleton h={BOX_HEIGHT} rounded="sm" />
-          <Skeleton h="4" w="80%" />
-          <Skeleton h="4" w="60%" />
-        </Stack>
+        <Flex
+          key={index}
+          direction={list ? "row" : "column"}
+          align={list ? "center" : "stretch"}
+          gap="1.5"
+          p="3"
+          borderWidth="1px"
+          rounded="l2"
+        >
+          <Skeleton h={layout.boxH} w={layout.boxW} flexShrink="0" rounded="sm" />
+          <Stack gap="1.5" flex="1">
+            <Skeleton h="4" w="80%" />
+            <Skeleton h="4" w="60%" />
+          </Stack>
+        </Flex>
       ))}
     </SimpleGrid>
   );
 }
 
 /** A deck to pick: its box, its name and its set, and what kind of deck it is
- * on hover. */
-function DeckTile({ deck }: { deck: DeckSummary }) {
+ * on hover. In a tile its box is above its name and set; in a list, beside
+ * them. */
+function DeckTile({ deck, view }: { deck: DeckSummary; view: DeckView }) {
+  const name = (
+    <Text as="span" lineClamp={2}>
+      {deck.name}
+    </Text>
+  );
+  const box = <DeckBox deck={deck} view={view} />;
+  // A list row is its own: the box, then its name over its set, both centred on the row and
+  // set from its start. A card's own row would centre the text too, away from the box.
+  const parts =
+    view === "list"
+      ? {
+          label: (
+            <HStack as="span" gap="3" textAlign="start">
+              {box}
+              <Stack as="span" gap="0.5" minW="0">
+                {name}
+                <Text as="span" color="fg.muted" textStyle="xs" lineClamp={1}>
+                  {deck.setName}
+                </Text>
+              </Stack>
+            </HStack>
+          ),
+        }
+      : {
+          icon: box,
+          label: name,
+          description: (
+            <Text as="span" lineClamp={2}>
+              {deck.setName}
+            </Text>
+          ),
+        };
   return (
     <Tooltip content={deck.type}>
       {/* The tooltip's anchor: the item hands its ref to its hidden input. */}
@@ -170,17 +262,7 @@ function DeckTile({ deck }: { deck: DeckSummary }) {
           flex="1"
           cursor="pointer"
           indicator={null}
-          icon={<DeckBox deck={deck} />}
-          label={
-            <Text as="span" lineClamp={2}>
-              {deck.name}
-            </Text>
-          }
-          description={
-            <Text as="span" lineClamp={2}>
-              {deck.setName}
-            </Text>
-          }
+          {...parts}
         />
       </Box>
     </Tooltip>
@@ -193,7 +275,8 @@ const boxes = new Map<string, string | null>();
 
 /** The picture of a deck's box, asked for once it scrolls into view, and held
  * by a placeholder its size until it has loaded. */
-function DeckBox({ deck }: { deck: DeckSummary }) {
+function DeckBox({ deck, view }: { deck: DeckSummary; view: DeckView }) {
+  const layout = LAYOUTS[view];
   const ref = useRef<HTMLDivElement>(null);
   const known = boxes.get(deck.fileName);
   const [path, setPath] = useState<string | null | undefined>(deck.hasBox ? known : null);
@@ -224,8 +307,9 @@ function DeckBox({ deck }: { deck: DeckSummary }) {
     <Skeleton
       ref={ref}
       loading={path === undefined || (path !== null && !loaded)}
-      h={BOX_HEIGHT}
-      w="full"
+      h={layout.boxH}
+      w={layout.boxW}
+      flexShrink="0"
       rounded="sm"
     >
       <Center h="full" rounded="sm" bg={path ? undefined : "bg.subtle"}>
@@ -241,7 +325,7 @@ function DeckBox({ deck }: { deck: DeckSummary }) {
             onError={() => setPath(null)}
           />
         ) : (
-          <Box color="fg.subtle" fontSize="3xl" aria-hidden>
+          <Box color="fg.subtle" fontSize={view === "grid" ? "3xl" : "xl"} aria-hidden>
             <LuPackage />
           </Box>
         )}
