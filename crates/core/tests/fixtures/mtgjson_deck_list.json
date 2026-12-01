@@ -99,6 +99,30 @@
    "releaseDate": "2025-04-11",
    "source": "https://magic.wizards.com/en/news/announcements/tarkir-dragonstorm-commander-decklists#Temur",
    "type": "Commander Deck"
+  },
+  {
+   "code": "HOB",
+   "fileName": "BlackDeck_HOB",
+   "name": "Black Deck",
+   "releaseDate": "2026-08-14",
+   "source": "https://magic.wizards.com/en/news/announcements/the-hobbit-welcome-decks",
+   "type": "Welcome Deck"
+  },
+  {
+   "code": "SLD",
+   "fileName": "PixelPerfect_SLD",
+   "name": "Pixel Perfect",
+   "releaseDate": "2024-10-15",
+   "source": "https://secretlair.wizards.com/us/product/1018598",
+   "type": "Secret Lair Drop"
+  },
+  {
+   "code": "SLD",
+   "fileName": "RiseOfThePolygons_SLD",
+   "name": "Rise of the Polygons",
+   "releaseDate": "2026-11-13",
+   "source": "https://secretlair.wizards.com/us/product/1256026",
+   "type": "Secret Lair Drop"
   }
  ]
 }
