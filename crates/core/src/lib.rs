@@ -23,6 +23,7 @@ pub mod mtgpics;
 pub mod naming;
 pub mod presets;
 pub mod scryfall;
+pub mod secret_lair;
 pub mod settings;
 pub mod text;
 pub mod verify;

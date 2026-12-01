@@ -595,6 +595,147 @@
      "uuid": "0efe1bd4-c56d-5188-b8f6-8fa4d6cef710"
     }
    ]
+  },
+  {
+   "code": "HOB",
+   "name": "The Hobbit",
+   "releaseDate": "2026-08-14",
+   "type": "expansion",
+   "decks": [
+    {
+     "code": "HOB",
+     "name": "Black Deck",
+     "releaseDate": "2026-08-14",
+     "sealedProductUuids": [
+      "fbc5d6da-ab56-5020-a407-736676da7dec"
+     ],
+     "type": "Welcome Deck"
+    }
+   ],
+   "sealedProduct": [
+    {
+     "cardCount": 40,
+     "category": "deck",
+     "contents": {
+      "deck": [
+       {
+        "name": "Black Deck",
+        "set": "hob"
+       }
+      ]
+     },
+     "identifiers": {
+      "cardtraderId": "405094",
+      "mcmId": "922456"
+     },
+     "name": "The Hobbit Welcome Deck Black",
+     "purchaseUrls": {},
+     "setCode": "HOB",
+     "subtype": "welcome",
+     "uuid": "fbc5d6da-ab56-5020-a407-736676da7dec"
+    }
+   ]
+  },
+  {
+   "code": "SLD",
+   "name": "Secret Lair Drop",
+   "releaseDate": "2019-12-02",
+   "type": "box",
+   "decks": [
+    {
+     "code": "SLD",
+     "name": "Pixel Perfect",
+     "releaseDate": "2024-10-15",
+     "sealedProductUuids": [
+      "920c87b1-0c94-5559-b29d-ceed9edd4b6a"
+     ],
+     "source": "https://secretlair.wizards.com/us/product/1018598",
+     "type": "Secret Lair Drop"
+    },
+    {
+     "code": "SLD",
+     "name": "Rise of the Polygons",
+     "releaseDate": "2026-11-13",
+     "sealedProductUuids": [
+      "b65934a6-a4df-59b2-ade8-2b59a662f9f6"
+     ],
+     "source": "https://secretlair.wizards.com/us/product/1256026",
+     "type": "Secret Lair Drop"
+    }
+   ],
+   "sealedProduct": [
+    {
+     "cardCount": 5,
+     "category": "box_set",
+     "contents": {
+      "card": [
+       {
+        "finishes": [
+         "nonfoil"
+        ],
+        "name": "Solve the Equation",
+        "number": "886",
+        "set": "sld",
+        "uuid": "35e83c6e-3669-5a42-bc1a-9e437348f2bc"
+       }
+      ],
+      "deck": [
+       {
+        "name": "Pixel Perfect",
+        "set": "sld"
+       }
+      ]
+     },
+     "identifiers": {
+      "cardKingdomId": "305085",
+      "cardtraderId": "312794",
+      "hareruyaId": "168389",
+      "mcmId": "794068",
+      "tcgplayerProductId": "586952"
+     },
+     "name": "Secret Lair Drop Extra Life 2024 Pixel Perfect",
+     "purchaseUrls": {
+      "tcgplayer": "https://mtgjson.com/links/a2335a7b9a6c03ce"
+     },
+     "releaseDate": "2024-10-15",
+     "setCode": "SLD",
+     "subtype": "secret_lair",
+     "uuid": "920c87b1-0c94-5559-b29d-ceed9edd4b6a"
+    },
+    {
+     "cardCount": 5,
+     "category": "box_set",
+     "contents": {
+      "card": [
+       {
+        "finishes": [
+         "foil"
+        ],
+        "foil": true,
+        "name": "Path of the Pyromancer",
+        "number": "7207",
+        "set": "sld",
+        "uuid": "197d3fec-b85f-5acd-b339-4cea1b9365e7"
+       }
+      ],
+      "deck": [
+       {
+        "name": "Rise of the Polygons",
+        "set": "sld"
+       }
+      ]
+     },
+     "identifiers": {
+      "mcmId": "921963"
+     },
+     "name": "Secret Lair Drop Rise of the Polygons",
+     "purchaseUrls": {},
+     "releaseDate": "2026-11-13",
+     "setCode": "SLD",
+     "subtype": "secret_lair",
+     "uuid": "b65934a6-a4df-59b2-ade8-2b59a662f9f6"
+    }
+   ]
   }
  ]
 }

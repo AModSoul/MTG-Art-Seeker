@@ -15,6 +15,7 @@ use mtg_art_core::{
     known, manual,
     mtgpics::Artists,
     scryfall::{search, SearchOptions, Unique},
+    secret_lair::{self, ListMeta, ListedDrop, SecretLairList},
     settings::{Settings, SourceMode, TokenImport},
 };
 use serde_json::{json, Value};
@@ -32,6 +33,8 @@ struct Servers {
     scryfall: MockServer,
     mtgpics: MockServer,
     cdn: MockServer,
+    cardtrader: MockServer,
+    secret_lair: MockServer,
 }
 
 impl Servers {
@@ -40,6 +43,8 @@ impl Servers {
             scryfall: MockServer::start().await,
             mtgpics: MockServer::start().await,
             cdn: MockServer::start().await,
+            cardtrader: MockServer::start().await,
+            secret_lair: MockServer::start().await,
         }
     }
 
@@ -51,11 +56,17 @@ impl Servers {
                 edhrec: self.cdn.uri(),
                 mtgjson: self.cdn.uri(),
                 box_images: self.cdn.uri(),
+                cardtrader: self.cardtrader.uri(),
+                secret_lair: self.secret_lair.uri(),
+                secret_lair_images: self.cdn.uri(),
+                secret_lair_list: format!("{}/secret-lair.json", self.cdn.uri()),
             },
             max_attempts: 3,
             retry_delay: Duration::from_millis(5),
             rate_limited_wait: Duration::from_millis(5),
             mtgpics_spacing: Duration::from_millis(1),
+            cardtrader_spacing: Duration::from_millis(1),
+            secret_lair_spacing: Duration::from_millis(1),
         })
         .unwrap()
     }
@@ -2015,8 +2026,271 @@ async fn lists_precons_and_cuts_their_boxes_out_of_tcgplayers_photos() {
     // The catalog is kept: a second start reads it rather than MTGJSON.
     let again = Decks::open(dir.path().to_owned());
     let lists_before = servers.cdn.received_requests().await.unwrap().len();
-    assert_eq!(again.search(&http, "", 100).await.unwrap().total, 12);
+    assert_eq!(again.search(&http, "", 100).await.unwrap().total, 15);
     assert_eq!(servers.cdn.received_requests().await.unwrap().len(), lists_before);
+}
+
+#[tokio::test]
+async fn takes_a_box_tcgplayer_has_no_picture_of_from_cardtraders_page() {
+    let servers = Servers::start().await;
+    mtgjson_file(&servers, "/SetList.json.gz", "mtgjson_set_list.json").await;
+    mtgjson_file(&servers, "/DeckList.json.gz", "mtgjson_deck_list.json").await;
+    let page = String::from_utf8(fixture("cardtrader_blueprint.html"))
+        .unwrap()
+        .replace("https://www.cardtrader.com", &servers.cardtrader.uri());
+    Mock::given(method("GET"))
+        .and(path("/en-US/cards/405094"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(page, "text/html; charset=utf-8"))
+        .mount(&servers.cardtrader)
+        .await;
+    Servers::image(
+        &servers.cardtrader,
+        "/uploads/blueprints/image/405094/405094-the-hobbit-welcome-deck-black-commander-the-hobbit.jpg",
+        &jpeg(&product_photo()),
+    )
+    .await;
+    let http = servers.http();
+    let dir = tempfile::tempdir().unwrap();
+    let decks = Decks::open(dir.path().to_owned());
+
+    let found = decks.search(&http, "s:hob", 10).await.unwrap();
+    assert_eq!(found.decks[0].name, "Black Deck");
+    assert!(found.decks[0].has_box);
+
+    let saved = decks.box_image(&http, "BlackDeck_HOB").await.unwrap().unwrap();
+    // Named for the shop, so a TCGplayer id the same as CardTrader's can't share it.
+    assert_eq!(saved.file_name().unwrap(), "cardtrader-405094.png");
+    let cut = image::open(&saved).unwrap().to_rgba8();
+    assert_eq!(cut.dimensions(), (220, 360));
+    assert_eq!(decks.box_image(&http, "BlackDeck_HOB").await.unwrap(), Some(saved));
+    // The page and the picture, once each; TCGplayer isn't asked.
+    assert_eq!(servers.cardtrader.received_requests().await.unwrap().len(), 2);
+    let tcgplayer = servers.cdn.received_requests().await.unwrap();
+    assert!(!tcgplayer
+        .iter()
+        .any(|request| request.url.path().starts_with("/product/")));
+}
+
+/// Pixel Perfect's product shot, where the store's page for it says it is.
+const PIXEL_PERFECT_SHOT: &str = "/public/assets/user/10751401/image/bb6268a9416767e40ce3490e92042b94.png";
+
+#[tokio::test]
+async fn shows_a_secret_lair_drop_by_the_stores_product_shot_kept_whole() {
+    let servers = Servers::start().await;
+    mtgjson_file(&servers, "/SetList.json.gz", "mtgjson_set_list.json").await;
+    mtgjson_file(&servers, "/DeckList.json.gz", "mtgjson_deck_list.json").await;
+    let page = String::from_utf8(fixture("secret_lair_product.html"))
+        .unwrap()
+        .replace("https://cdn-prod.scalefast.com", &servers.cdn.uri());
+    Mock::given(method("GET"))
+        .and(path("/us/product/1018598"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(page, "text/html; charset=utf-8"))
+        .mount(&servers.secret_lair)
+        .await;
+    Servers::image(&servers.cdn, PIXEL_PERFECT_SHOT, &jpeg(&product_photo())).await;
+    Servers::image(
+        &servers.cdn,
+        "/product/586952_in_1000x1000.jpg",
+        &jpeg(&product_photo()),
+    )
+    .await;
+    let http = servers.http();
+    let dir = tempfile::tempdir().unwrap();
+    let decks = Decks::open(dir.path().to_owned());
+
+    let saved = decks.box_image(&http, "PixelPerfect_SLD").await.unwrap().unwrap();
+    assert_eq!(saved.file_name().unwrap(), "secretlair-1018598.png");
+    // Whole: nothing is cut from a product shot.
+    assert_eq!(image::open(&saved).unwrap().to_rgba8().dimensions(), (300, 420));
+    // TCGplayer's box isn't asked for.
+    let cdn = servers.cdn.received_requests().await.unwrap();
+    assert!(!cdn.iter().any(|request| request.url.path().starts_with("/product/")));
+}
+
+/// Pixel Perfect's page at the store, its product shot on the mock CDN.
+async fn pixel_perfect_page(servers: &Servers) {
+    let page = String::from_utf8(fixture("secret_lair_product.html"))
+        .unwrap()
+        .replace("https://cdn-prod.scalefast.com", &servers.cdn.uri());
+    Mock::given(method("GET"))
+        .and(path("/us/product/1018598"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(page, "text/html; charset=utf-8"))
+        .mount(&servers.secret_lair)
+        .await;
+}
+
+/// The store's list of drops, with Pixel Perfect's picture `image`, on the mock CDN.
+async fn listed_pixel_perfect(servers: &Servers, image: Option<String>) {
+    let list = json!({
+        "meta": { "date": "2026-12-01", "mtgjson": "5.3.0+20261107" },
+        "data": { "PixelPerfect_SLD": { "secretLairId": "1018598", "image": image, "checked": "2026-12-01" } }
+    });
+    Mock::given(method("GET"))
+        .and(path("/secret-lair.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(list))
+        .mount(&servers.cdn)
+        .await;
+}
+
+#[tokio::test]
+async fn takes_a_listed_drops_product_shot_without_reading_its_page() {
+    let servers = Servers::start().await;
+    mtgjson_file(&servers, "/SetList.json.gz", "mtgjson_set_list.json").await;
+    mtgjson_file(&servers, "/DeckList.json.gz", "mtgjson_deck_list.json").await;
+    listed_pixel_perfect(&servers, Some(format!("{}{PIXEL_PERFECT_SHOT}", servers.cdn.uri()))).await;
+    Servers::image(&servers.cdn, PIXEL_PERFECT_SHOT, &jpeg(&product_photo())).await;
+    let http = servers.http();
+    let dir = tempfile::tempdir().unwrap();
+    let decks = Decks::open(dir.path().to_owned());
+
+    let saved = decks.box_image(&http, "PixelPerfect_SLD").await.unwrap().unwrap();
+    assert_eq!(saved.file_name().unwrap(), "secretlair-1018598.png");
+    assert!(servers.secret_lair.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn reads_a_drops_page_when_its_picture_isnt_where_the_list_says() {
+    let servers = Servers::start().await;
+    mtgjson_file(&servers, "/SetList.json.gz", "mtgjson_set_list.json").await;
+    mtgjson_file(&servers, "/DeckList.json.gz", "mtgjson_deck_list.json").await;
+    // Moved: the mock answers 404 where the list says it is.
+    listed_pixel_perfect(&servers, Some(format!("{}/public/assets/moved.png", servers.cdn.uri()))).await;
+    pixel_perfect_page(&servers).await;
+    Servers::image(&servers.cdn, PIXEL_PERFECT_SHOT, &jpeg(&product_photo())).await;
+    let http = servers.http();
+    let dir = tempfile::tempdir().unwrap();
+    let decks = Decks::open(dir.path().to_owned());
+
+    let saved = decks.box_image(&http, "PixelPerfect_SLD").await.unwrap().unwrap();
+    assert_eq!(saved.file_name().unwrap(), "secretlair-1018598.png");
+    assert_eq!(servers.secret_lair.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn takes_a_drops_box_when_the_list_says_its_page_names_no_picture() {
+    let servers = Servers::start().await;
+    mtgjson_file(&servers, "/SetList.json.gz", "mtgjson_set_list.json").await;
+    mtgjson_file(&servers, "/DeckList.json.gz", "mtgjson_deck_list.json").await;
+    listed_pixel_perfect(&servers, None).await;
+    Servers::image(
+        &servers.cdn,
+        "/product/586952_in_1000x1000.jpg",
+        &jpeg(&product_photo()),
+    )
+    .await;
+    let http = servers.http();
+    let dir = tempfile::tempdir().unwrap();
+    let decks = Decks::open(dir.path().to_owned());
+
+    let saved = decks.box_image(&http, "PixelPerfect_SLD").await.unwrap().unwrap();
+    assert_eq!(saved.file_name().unwrap(), "586952.png");
+    assert!(servers.secret_lair.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn brings_secret_lairs_list_up_to_date_reading_only_the_pages_it_needs() {
+    let servers = Servers::start().await;
+    mtgjson_file(&servers, "/DeckList.json.gz", "mtgjson_deck_list.json").await;
+    pixel_perfect_page(&servers).await;
+    let http = servers.http();
+    let drop = |id: &str, image: Option<&str>, checked: &str| ListedDrop {
+        secret_lair_id: id.into(),
+        image: image.map(str::to_owned),
+        checked: checked.into(),
+    };
+    // Rise of the Polygons' page named no picture yesterday; Pixel Perfect's isn't known.
+    let list = SecretLairList {
+        meta: ListMeta {
+            date: "2026-11-30".into(),
+            mtgjson: Some("5.3.0+20261106".into()),
+        },
+        data: [
+            ("RiseOfThePolygons_SLD".to_owned(), drop("1256026", None, "2026-11-30")),
+            (
+                "Gone_SLD".to_owned(),
+                drop("1", Some("https://cdn.test/a.png"), "2026-01-01"),
+            ),
+        ]
+        .into(),
+    };
+
+    let update = secret_lair::update(&http, list, "2026-12-01").await.unwrap();
+    assert_eq!(update.read, 1);
+    assert!(update.failed.is_empty());
+    let shot = format!("{}{PIXEL_PERFECT_SHOT}", servers.cdn.uri());
+    assert_eq!(
+        update.list.data["PixelPerfect_SLD"],
+        drop("1018598", Some(&shot), "2026-12-01")
+    );
+    assert_eq!(
+        update.list.data["RiseOfThePolygons_SLD"],
+        drop("1256026", None, "2026-11-30")
+    );
+    // A drop MTGJSON no longer lists is left out.
+    assert!(!update.list.data.contains_key("Gone_SLD"));
+    assert_eq!(update.list.meta.date, "2026-12-01");
+    assert_eq!(update.list.meta.mtgjson.as_deref(), Some("5.3.0+20261107"));
+
+    // A week on, Rise of the Polygons' page is read again: still no picture, so only its
+    // date changes. Nothing else is read.
+    let again = secret_lair::update(&http, update.list.clone(), "2026-12-07")
+        .await
+        .unwrap();
+    assert_eq!(again.read, 1);
+    assert_eq!(again.list.data["RiseOfThePolygons_SLD"].checked, "2026-12-07");
+    assert_eq!(servers.secret_lair.received_requests().await.unwrap().len(), 2);
+    // A day with nothing to read changes nothing, its date included.
+    let quiet = secret_lair::update(&http, again.list.clone(), "2026-12-08")
+        .await
+        .unwrap();
+    assert_eq!(quiet.read, 0);
+    assert_eq!(quiet.list, again.list);
+}
+
+#[tokio::test]
+async fn falls_back_to_a_drops_box_when_the_store_has_no_picture_of_it() {
+    let servers = Servers::start().await;
+    mtgjson_file(&servers, "/SetList.json.gz", "mtgjson_set_list.json").await;
+    mtgjson_file(&servers, "/DeckList.json.gz", "mtgjson_deck_list.json").await;
+    // The store has no page for either drop: the mock answers 404.
+    Servers::image(
+        &servers.cdn,
+        "/product/586952_in_1000x1000.jpg",
+        &jpeg(&product_photo()),
+    )
+    .await;
+    let http = servers.http();
+    let dir = tempfile::tempdir().unwrap();
+    let decks = Decks::open(dir.path().to_owned());
+
+    let saved = decks.box_image(&http, "PixelPerfect_SLD").await.unwrap().unwrap();
+    assert_eq!(saved.file_name().unwrap(), "586952.png");
+    assert_eq!(image::open(&saved).unwrap().to_rgba8().dimensions(), (220, 360));
+    // Rise of the Polygons has nothing to fall back on.
+    assert_eq!(decks.box_image(&http, "RiseOfThePolygons_SLD").await.unwrap(), None);
+    assert_eq!(servers.secret_lair.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn leaves_a_box_without_a_picture_when_cardtraders_page_names_none_of_its_own() {
+    let servers = Servers::start().await;
+    mtgjson_file(&servers, "/SetList.json.gz", "mtgjson_set_list.json").await;
+    mtgjson_file(&servers, "/DeckList.json.gz", "mtgjson_deck_list.json").await;
+    // The page's picture is on CardTrader's real site, not the one it was read from.
+    let page = String::from_utf8(fixture("cardtrader_blueprint.html")).unwrap();
+    Mock::given(method("GET"))
+        .and(path("/en-US/cards/405094"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(page, "text/html; charset=utf-8"))
+        .mount(&servers.cardtrader)
+        .await;
+    let http = servers.http();
+    let dir = tempfile::tempdir().unwrap();
+    let decks = Decks::open(dir.path().to_owned());
+
+    assert_eq!(decks.box_image(&http, "BlackDeck_HOB").await.unwrap(), None);
+    // Not asked again this session.
+    assert_eq!(decks.box_image(&http, "BlackDeck_HOB").await.unwrap(), None);
+    assert_eq!(servers.cardtrader.received_requests().await.unwrap().len(), 1);
 }
 
 /// Runs to the end with `local`, returning every event.
