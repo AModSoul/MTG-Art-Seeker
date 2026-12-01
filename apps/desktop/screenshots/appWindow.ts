@@ -9,3 +9,4 @@ export const toggleMaximizeWindow = async () => {};
 export const closeWindow = async () => {};
 export const isWindowMaximized = async () => false;
 export const onWindowResized = async (_handler: () => void) => () => {};
+export const setMinWindowWidth = async (_width: number) => {};
