@@ -33,6 +33,15 @@ pub struct Endpoints {
     pub mtgjson: String,
     /// TCGplayer's product pictures, for the boxes precons come in.
     pub box_images: String,
+    /// CardTrader's product pages and pictures, for the boxes TCGplayer has no picture of.
+    pub cardtrader: String,
+    /// Secret Lair's store, whose pages name each drop's product shot.
+    pub secret_lair: String,
+    /// Where the store keeps its product shots.
+    pub secret_lair_images: String,
+    /// The list of where each drop's product shot is, kept up to date daily on this
+    /// repository's `data` branch.
+    pub secret_lair_list: String,
 }
 
 impl Default for Endpoints {
@@ -43,6 +52,10 @@ impl Default for Endpoints {
             edhrec: "https://json.edhrec.com".into(),
             mtgjson: "https://mtgjson.com/api/v5".into(),
             box_images: "https://tcgplayer-cdn.tcgplayer.com".into(),
+            cardtrader: "https://www.cardtrader.com".into(),
+            secret_lair: "https://secretlair.wizards.com".into(),
+            secret_lair_images: "https://cdn-prod.scalefast.com".into(),
+            secret_lair_list: "https://raw.githubusercontent.com/AModSoul/MTG-Art-Seeker/data/secret-lair.json".into(),
         }
     }
 }
@@ -60,6 +73,10 @@ pub struct HttpConfig {
     pub rate_limited_wait: Duration,
     /// The gap between two MTGPics requests.
     pub mtgpics_spacing: Duration,
+    /// The gap between two CardTrader requests.
+    pub cardtrader_spacing: Duration,
+    /// The gap between two requests to Secret Lair's store.
+    pub secret_lair_spacing: Duration,
 }
 
 impl Default for HttpConfig {
@@ -70,6 +87,8 @@ impl Default for HttpConfig {
             retry_delay: Duration::from_secs(1),
             rate_limited_wait: Duration::from_secs(30),
             mtgpics_spacing: Duration::from_millis(100),
+            cardtrader_spacing: Duration::from_millis(250),
+            secret_lair_spacing: Duration::from_millis(250),
         }
     }
 }
@@ -91,15 +110,22 @@ pub struct Http {
     client: Client,
     config: HttpConfig,
     scryfall_authority: Option<String>,
-    mtgpics_authority: Option<String>,
     scryfall: Limiter,
-    mtgpics: Limiter,
+    /// MTGPics, CardTrader and Secret Lair's store, each with a gap of its own.
+    spaced: Vec<Spaced>,
+}
+
+/// A host whose requests wait a gap after each other.
+struct Spaced {
+    authority: Option<String>,
+    limiter: Limiter,
+    spacing: Duration,
 }
 
 /// Which limiter, if any, a request waits on.
-enum Gate {
+enum Gate<'a> {
     Scryfall { endpoint: String, spacing: Duration },
-    Mtgpics,
+    Spaced(&'a Spaced),
     Open,
 }
 
@@ -110,12 +136,24 @@ impl Http {
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(90))
             .build()?;
+        let endpoints = &config.endpoints;
+        let spaced = [
+            (&endpoints.mtgpics, config.mtgpics_spacing),
+            (&endpoints.cardtrader, config.cardtrader_spacing),
+            (&endpoints.secret_lair, config.secret_lair_spacing),
+        ]
+        .into_iter()
+        .map(|(base, spacing)| Spaced {
+            authority: authority(base),
+            limiter: Limiter::new(spacing),
+            spacing,
+        })
+        .collect();
         Ok(Self {
             client,
-            scryfall_authority: authority(&config.endpoints.scryfall_api),
-            mtgpics_authority: authority(&config.endpoints.mtgpics),
+            scryfall_authority: authority(&endpoints.scryfall_api),
             scryfall: Limiter::new(SCRYFALL_SPACING),
-            mtgpics: Limiter::new(config.mtgpics_spacing),
+            spaced,
             config,
         })
     }
@@ -253,7 +291,7 @@ impl Http {
         loop {
             match &gate {
                 Gate::Scryfall { endpoint, spacing } => self.scryfall.wait(endpoint, *spacing).await,
-                Gate::Mtgpics => self.mtgpics.wait("", self.config.mtgpics_spacing).await,
+                Gate::Spaced(host) => host.limiter.wait("", host.spacing).await,
                 Gate::Open => {}
             }
             let outcome = build(&self.client).send().await;
@@ -264,7 +302,7 @@ impl Http {
                     // one; the next `wait` above then sleeps it out.
                     match &gate {
                         Gate::Scryfall { .. } => self.scryfall.pause_for(wait).await,
-                        Gate::Mtgpics => self.mtgpics.pause_for(wait).await,
+                        Gate::Spaced(host) => host.limiter.pause_for(wait).await,
                         Gate::Open => {}
                     }
                     Some(if matches!(gate, Gate::Open) {
@@ -290,7 +328,7 @@ impl Http {
         }
     }
 
-    fn gate(&self, url: &str) -> Result<Gate> {
+    fn gate(&self, url: &str) -> Result<Gate<'_>> {
         let parsed = Url::parse(url).map_err(|e| Error::Invalid {
             url: url.to_owned(),
             reason: e.to_string(),
@@ -304,8 +342,10 @@ impl Http {
                 spacing: if slow { SCRYFALL_SLOW_SPACING } else { SCRYFALL_SPACING },
             });
         }
-        if host.is_some() && host == self.mtgpics_authority {
-            return Ok(Gate::Mtgpics);
+        if host.is_some() {
+            if let Some(spaced) = self.spaced.iter().find(|spaced| spaced.authority == host) {
+                return Ok(Gate::Spaced(spaced));
+            }
         }
         Ok(Gate::Open)
     }
