@@ -25,6 +25,16 @@ async function openDrawer(canvas: { getByRole: typeof screen.getByRole }) {
   return drawer;
 }
 
+/** Opens the select labelled `label` and picks `option` from its list. */
+async function choose(label: string, option: string) {
+  const trigger = screen.getByRole("combobox", { name: label });
+  await userEvent.click(trigger);
+  const item = await screen.findByRole("option", { name: option });
+  await waitFor(() => expect(item).toBeVisible());
+  await userEvent.click(item);
+  await waitFor(() => expect(trigger).toHaveTextContent(option));
+}
+
 /** One of the drawer's sections, by its legend, to query inside. */
 function section(legend: string) {
   return within(screen.getByRole("group", { name: legend }));
@@ -107,15 +117,10 @@ export const ChangeSettings: Story = {
     await openDrawer(canvas);
 
     await userEvent.click(screen.getByRole("checkbox", { name: "A folder for each card type" }));
-    await userEvent.selectOptions(
-      screen.getByRole("combobox", { name: "Where art comes from" }),
-      "Scryfall only",
-    );
+    await choose("Where art comes from", "Scryfall only");
+    await choose("Scryfall image", "Full card scan (PNG)");
     await userEvent.click(screen.getByRole("radio", { name: "Oldest" }));
-    await userEvent.selectOptions(
-      screen.getByRole("combobox", { name: "Related tokens" }),
-      "Never import",
-    );
+    await choose("Related tokens", "Never import");
 
     const naming = screen.getByLabelText("File names");
     await userEvent.clear(naming);
@@ -129,6 +134,7 @@ export const ChangeSettings: Story = {
         ...defaultSettings,
         typeFolders: true,
         sources: "scryfallOnly",
+        scryfallImage: "fullCard",
         printing: "oldest",
         naming: "NAME - SET",
         tokens: "never",

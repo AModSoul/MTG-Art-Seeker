@@ -1,5 +1,15 @@
-import { Button, Code, Fieldset, HStack, IconButton, Input, Stack, Text } from "@chakra-ui/react";
-import { useEffect, useState } from "react";
+import {
+  Button,
+  Code,
+  createListCollection,
+  Fieldset,
+  HStack,
+  IconButton,
+  Input,
+  Stack,
+  Text,
+} from "@chakra-ui/react";
+import { useEffect, useMemo, useState } from "react";
 import { LuExternalLink, LuFolderOpen, LuSettings } from "react-icons/lu";
 
 import { api } from "@/api";
@@ -21,8 +31,14 @@ import {
   DrawerTrigger,
 } from "@/components/ui/drawer";
 import { Field } from "@mtg-art/ui/field";
-import { NativeSelectField, NativeSelectRoot } from "@mtg-art/ui/native-select";
 import { SegmentedControl } from "@mtg-art/ui/segmented-control";
+import {
+  SelectContent,
+  SelectItem,
+  SelectRoot,
+  SelectTrigger,
+  SelectValueText,
+} from "@mtg-art/ui/select";
 import { SkeletonText } from "@mtg-art/ui/skeleton";
 import { SwitchField } from "@mtg-art/ui/switch-field";
 import { Tooltip } from "@mtg-art/ui/tooltip";
@@ -436,7 +452,7 @@ function cardDataSummary({ updatedAt, cards, updating }: CardDataStatus): string
   return updating ? `${summary} Downloading newer data…` : summary;
 }
 
-/** A native select over a union of strings, reporting the chosen value as that type. */
+/** A select over a union of strings, reporting the chosen value as that type. */
 function OptionSelect<T extends string>({
   value,
   options,
@@ -446,17 +462,28 @@ function OptionSelect<T extends string>({
   options: Option<T>[];
   onChange: (value: T) => void;
 }) {
+  const collection = useMemo(() => createListCollection({ items: options }), [options]);
   return (
-    <NativeSelectRoot>
-      <NativeSelectField
-        value={value}
-        items={options}
-        onChange={(event) => {
-          const chosen = findOption(options, event.target.value);
-          if (chosen) onChange(chosen);
-        }}
-      />
-    </NativeSelectRoot>
+    <SelectRoot
+      collection={collection}
+      value={[value]}
+      onValueChange={(event) => {
+        const chosen = findOption(options, event.value[0]);
+        if (chosen) onChange(chosen);
+      }}
+    >
+      <SelectTrigger>
+        <SelectValueText />
+      </SelectTrigger>
+      {/* In the drawer, so it stays within the drawer's focus trap. */}
+      <SelectContent portalled={false}>
+        {options.map((option) => (
+          <SelectItem key={option.value} item={option}>
+            {option.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </SelectRoot>
   );
 }
 

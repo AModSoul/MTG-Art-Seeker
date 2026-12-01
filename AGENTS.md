@@ -87,7 +87,7 @@ The Tauri crate embeds `apps/desktop/dist`, so `pnpm --filter desktop build` onc
   `colorPalette`. Check an unfamiliar component's API with the `chakra-ui` MCP server before using
   it, and load the `chakra-ui-builder` skill (or `chakra-ui-refactor`) for UI work.
 - **Reach for a snippet before a compound component.** `packages/ui/src/components/ui` holds
-  Chakra's snippets (`Field`, `Switch`, `Radio`, `NativeSelect*`, `SegmentedControl`, `Drawer*`,
+  Chakra's snippets (`Field`, `Switch`, `Radio`, `Select*`, `SegmentedControl`, `Drawer*`,
   `EmptyState`, `Alert`, `Progress*`, `Tooltip`…), shared by both apps, so a component writes
   `<Switch checked>Label</Switch>`, not the five parts behind it. oxlint enforces it: importing a
   component that has a snippet (or could have one) from `@chakra-ui/react` is an error outside
@@ -95,7 +95,9 @@ The Tauri crate embeds `apps/desktop/dist`, so `pnpm --filter desktop build` onc
   `storybook-ui` MCP's `docs-list`. Add a missing snippet with
   `npx @chakra-ui/cli snippet add <name> --tsx --outdir packages/ui/src/components/ui`, convert it
   to React 19 style (`ref` as a prop, no `forwardRef`, no `"use client"`), import within the
-  package by relative path, and give it a story so `docs-show` documents it.
+  package by relative path, and give it a story so `docs-show` documents it. For a dropdown use
+  `Select`, not `NativeSelect`: it's themed like the rest of the app, where a native one isn't.
+  Inside a drawer or dialog, give its `SelectContent` `portalled={false}`.
 - **Theme tokens, recipes and slot recipes live in `packages/ui/src/theme.ts`**, one system for both
   apps. Run `pnpm --filter @mtg-art/ui typegen` after changing it so their props are typed. Use
   semantic tokens (`fg.muted`, `bg.subtle`…) over raw colours so both colour modes work.
