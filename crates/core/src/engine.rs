@@ -2,7 +2,7 @@
 //! through them a few at a time, reporting each job's progress as it goes.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -11,13 +11,14 @@ use std::{
     time::{Instant, SystemTime},
 };
 
-use futures::{stream, StreamExt};
+use futures::{channel::mpsc, StreamExt};
 use serde::{Deserialize, Serialize};
+use tokio::sync::{oneshot, Notify};
 use tokio_util::sync::CancellationToken;
 use ts_rs::TS;
 
 use crate::{
-    card::Card,
+    card::{Card, RelatedPart},
     carddb::{CardDb, NameQuery},
     decks::deck_cards,
     faces::{plan_faces, whole_card, FacePlan, UNKNOWN_ARTIST},
@@ -31,7 +32,7 @@ use crate::{
     naming::{file_stem, sanitize, NameParts},
     presets::preset_names,
     scryfall::{self, Direction, Identifier, SearchOptions, Unique},
-    settings::{Printing, Settings, SourceMode},
+    settings::{Printing, Settings, SourceMode, TokenImport},
     Result,
 };
 
@@ -99,6 +100,14 @@ pub enum RunEvent {
     Job { id: u32, status: JobStatus },
     /// The run couldn't start: a search failed, say.
     Error { message: String },
+    /// The tokens and emblems the run's cards make, by label, which it
+    /// doesn't have already: sent once every job's cards are known, when
+    /// [`Settings::tokens`] says to ask. The run adds them if the answer it
+    /// was given says yes.
+    TokensFound { tokens: Vec<String> },
+    /// More jobs, queued at the end of the run: the tokens and emblems its
+    /// cards make. Their ids carry on from the last job's.
+    Added { jobs: Vec<JobInfo> },
     /// The website MTGPics links for `artist`, as a saved file names them;
     /// `null` when it links none. Sent once per artist, as their art is saved,
     /// when the run was given MTGPics' list of artists ([`Local::artists`]).
@@ -256,6 +265,8 @@ struct Context<'a> {
     output_dir: PathBuf,
     cache: mtgpics::Cache,
     paths: PathReserver,
+    /// Gathers the tokens the run's cards make, when it may add them.
+    scout: Option<&'a Scout>,
     emit: &'a (dyn Fn(RunEvent) + Sync),
 }
 
@@ -277,12 +288,18 @@ pub struct Local<'a> {
 
 /// Runs `input` to the end, or until `cancel` is cancelled, sending each change
 /// to `emit`. The last event is always [`RunEvent::Finished`].
+///
+/// With [`Settings::tokens`] set to ask, `tokens` is where the answer to
+/// [`RunEvent::TokensFound`] comes from: `true` adds the tokens. Without one
+/// there's no one to ask, so none are looked for; a sender dropped unanswered
+/// is a no.
 pub async fn run(
     http: &Http,
     input: RunInput,
     settings: &Settings,
     local: Local<'_>,
     cancel: &CancellationToken,
+    tokens: Option<oneshot::Receiver<bool>>,
     emit: &(dyn Fn(RunEvent) + Sync),
 ) -> RunSummary {
     let started = Instant::now();
@@ -364,6 +381,16 @@ pub async fn run(
         }
     }
 
+    // The tokens the cards make are looked for only when they may be added:
+    // `Some(None)` adds them without asking.
+    let answer = match settings.tokens {
+        TokenImport::Never => None,
+        TokenImport::Always => Some(None),
+        TokenImport::Ask => tokens.map(Some),
+    };
+    let scout = answer.is_some().then(|| Scout::new(jobs.len()));
+    let next_id = u32::try_from(jobs.len()).unwrap_or(u32::MAX).saturating_add(1);
+
     let context = Context {
         http,
         settings,
@@ -373,15 +400,43 @@ pub async fn run(
         output_dir,
         cache: mtgpics::Cache::default(),
         paths: PathReserver::default(),
+        scout: scout.as_ref(),
         emit,
     };
     let context = &context;
+    // The jobs, queued: the run's own, then any tokens added once they're
+    // known. The queue ends once nothing more can be added to it.
+    let (queue, queued) = mpsc::unbounded::<Job>();
+    for job in jobs {
+        let _ = queue.unbounded_send(job);
+    }
+    let tokens_added = add_tokens(
+        Added {
+            http,
+            settings,
+            cards: local.cards,
+            emit,
+            next_id,
+        },
+        scout.as_ref(),
+        answer,
+        queue,
+    );
+    // Over, cancelled or not, it drops the queue's sender, so the queue ends
+    // once its jobs are done.
+    let tokens_added = async {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {}
+            () = tokens_added => {}
+        }
+    };
     // Each artist whose art is saved, once, for their website to be looked up.
     let (artists_found, mut artists_to_ask) = tokio::sync::mpsc::unbounded_channel::<String>();
     let asked = Mutex::new(HashSet::new());
     let asked = &asked;
     let jobs_done = async move {
-        let statuses = stream::iter(jobs)
+        let statuses = queued
             .map(|job| {
                 let artists_found = &artists_found;
                 async move {
@@ -433,8 +488,61 @@ pub async fn run(
             _ = websites => {}
         }
     };
-    let (statuses, ()) = tokio::join!(jobs_done, websites);
+    let (statuses, (), ()) = tokio::join!(jobs_done, websites, tokens_added);
     finish(statuses, started, emit)
+}
+
+/// What [`add_tokens`] reads.
+struct Added<'a> {
+    http: &'a Http,
+    settings: &'a Settings,
+    cards: Option<&'a CardDb>,
+    emit: &'a (dyn Fn(RunEvent) + Sync),
+    /// The first token job's id.
+    next_id: u32,
+}
+
+/// Once every planned job's cards are known, looks up the tokens they make
+/// and, if `answer` says to (`Some(None)` without asking), queues a job for
+/// each. Drops `queue` when it's done.
+async fn add_tokens(
+    run: Added<'_>,
+    scout: Option<&Scout>,
+    answer: Option<Option<oneshot::Receiver<bool>>>,
+    queue: mpsc::UnboundedSender<Job>,
+) {
+    let (Some(scout), Some(answer)) = (scout, answer) else {
+        return;
+    };
+    let parts = scout.tokens().await;
+    if parts.is_empty() {
+        return;
+    }
+    let found = look_up_tokens(run.http, run.cards, &parts).await;
+    if found.is_empty() {
+        return;
+    }
+    if let Some(answer) = answer {
+        (run.emit)(RunEvent::TokensFound {
+            tokens: found.iter().map(Card::label).collect(),
+        });
+        if !answer.await.unwrap_or(false) {
+            return;
+        }
+    }
+    let added: Vec<Job> = (run.next_id..)
+        .zip(found)
+        .map(|(id, card)| Job {
+            id,
+            request: Request::Card(card),
+        })
+        .collect();
+    (run.emit)(RunEvent::Added {
+        jobs: added.iter().map(|job| job.info(run.settings)).collect(),
+    });
+    for job in added {
+        let _ = queue.unbounded_send(job);
+    }
 }
 
 /// How many cards a Scryfall search would download, with these settings.
@@ -566,6 +674,7 @@ fn identifier(line: &CardLine) -> Option<Identifier> {
 /// that can't be read, leaves it to Scryfall.
 fn find_local(db: &CardDb, id: &Identifier) -> Option<Card> {
     match id {
+        Identifier::Id { id } => db.by_id(id),
         Identifier::SetNumber { set, collector_number } => db.by_number(set, collector_number),
         Identifier::NameSet { name, set } => db.by_name_in_set(name, set),
         Identifier::Name { .. } => return None,
@@ -589,24 +698,27 @@ fn search_options(settings: &Settings, by_release: Option<Direction>) -> SearchO
 async fn process(job: Job, context: &Context<'_>) -> JobStatus {
     let emit = |status| (context.emit)(RunEvent::Job { id: job.id, status });
     let cards = match job.request {
-        Request::Card(card) => vec![card],
-        Request::Line { card: Some(card), .. } => vec![card],
+        Request::Card(card) => Ok(vec![card]),
+        Request::Line { card: Some(card), .. } => Ok(vec![card]),
         Request::Line { line, card: None } => {
             emit(JobStatus::Resolving);
             match resolve(&line, context).await {
-                Ok(cards) if cards.is_empty() => {
-                    return JobStatus::Failed {
-                        error: "Not found on Scryfall".into(),
-                    }
-                }
-                Ok(cards) => cards,
-                Err(error) => {
-                    return JobStatus::Failed {
-                        error: format!("Scryfall: {error}"),
-                    }
-                }
+                Ok(cards) if cards.is_empty() => Err(JobStatus::Failed {
+                    error: "Not found on Scryfall".into(),
+                }),
+                Ok(cards) => Ok(cards),
+                Err(error) => Err(JobStatus::Failed {
+                    error: format!("Scryfall: {error}"),
+                }),
             }
         }
+    };
+    if let Some(scout) = context.scout {
+        scout.found(job.id, cards.as_deref().unwrap_or_default());
+    }
+    let cards = match cards {
+        Ok(cards) => cards,
+        Err(failed) => return failed,
     };
 
     // Each card with the settings it's saved with: the full card scan's, for
@@ -1089,6 +1201,106 @@ async fn found_by_hand(
             None
         }
     }
+}
+
+/// Gathers the tokens and emblems a run's cards make, as each planned job's
+/// cards become known.
+struct Scout {
+    state: Mutex<ScoutState>,
+    /// Told once every planned job's cards are known.
+    all_known: Notify,
+}
+
+struct ScoutState {
+    /// Planned jobs whose cards aren't known yet.
+    pending: usize,
+    /// The Scryfall id of every card the run's jobs are of.
+    cards: HashSet<String>,
+    /// The tokens those cards make, each printing once by its Scryfall id,
+    /// with where it's first named: by which job, and where in its parts.
+    tokens: HashMap<String, ((u32, usize), RelatedPart)>,
+}
+
+impl Scout {
+    fn new(jobs: usize) -> Self {
+        Self {
+            state: Mutex::new(ScoutState {
+                pending: jobs,
+                cards: HashSet::new(),
+                tokens: HashMap::new(),
+            }),
+            all_known: Notify::new(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ScoutState> {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Notes the cards job `job` is of: none, for one whose cards weren't
+    /// found. Once every planned job's are known, the tokens added after them
+    /// — which name themselves, and the cards that make them — are passed over.
+    fn found(&self, job: u32, cards: &[Card]) {
+        let mut state = self.lock();
+        if state.pending == 0 {
+            return;
+        }
+        let parts = cards.iter().flat_map(Card::related_tokens).enumerate();
+        for (index, part) in parts {
+            let named = (job, index);
+            state
+                .tokens
+                .entry(part.id.to_lowercase())
+                .and_modify(|(first, _)| *first = (*first).min(named))
+                .or_insert_with(|| (named, part.clone()));
+        }
+        state.cards.extend(cards.iter().map(|card| card.id.to_lowercase()));
+        state.pending -= 1;
+        if state.pending == 0 {
+            // Kept for `tokens` if it isn't waiting yet.
+            self.all_known.notify_one();
+        }
+    }
+
+    /// Once every planned job's cards are known, the tokens they make that
+    /// the run doesn't have already, in the order the jobs name them.
+    async fn tokens(&self) -> Vec<RelatedPart> {
+        let pending = self.lock().pending;
+        if pending > 0 {
+            self.all_known.notified().await;
+        }
+        let state = self.lock();
+        let mut tokens: Vec<_> = state
+            .tokens
+            .iter()
+            .filter(|(id, _)| !state.cards.contains(*id))
+            .map(|(_, token)| token)
+            .collect();
+        tokens.sort_by_key(|(named, _)| *named);
+        tokens.into_iter().map(|(_, part)| part.clone()).collect()
+    }
+}
+
+/// The printings `parts` name: from the card data, and Scryfall for the rest.
+/// One neither has is left out.
+async fn look_up_tokens(http: &Http, db: Option<&CardDb>, parts: &[RelatedPart]) -> Vec<Card> {
+    let mut found: Vec<Option<Card>> = parts
+        .iter()
+        .map(|part| db.and_then(|db| db.by_id(&part.id).ok().flatten()))
+        .collect();
+    let missing: Vec<usize> = (0..parts.len()).filter(|&index| found[index].is_none()).collect();
+    if !missing.is_empty() {
+        let ids: Vec<Identifier> = missing
+            .iter()
+            .map(|&index| Identifier::Id {
+                id: parts[index].id.clone(),
+            })
+            .collect();
+        for (index, card) in missing.into_iter().zip(scryfall::collection(http, &ids).await) {
+            found[index] = card;
+        }
+    }
+    found.into_iter().flatten().collect()
 }
 
 /// Where a card's MTGPics art is: remembered from an earlier run, or found by

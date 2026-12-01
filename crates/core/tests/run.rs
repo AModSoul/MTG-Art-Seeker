@@ -7,7 +7,7 @@ use std::{
 };
 
 use mtg_art_core::{
-    carddb::CardData,
+    carddb::{CardData, CardDb},
     decks::Decks,
     engine::{run, ArtSource, JobStatus, Local, RunEvent, RunInput, RunSummary},
     history::{FoundByHand, History},
@@ -15,9 +15,10 @@ use mtg_art_core::{
     known, manual,
     mtgpics::Artists,
     scryfall::{search, SearchOptions, Unique},
-    settings::{Settings, SourceMode},
+    settings::{Settings, SourceMode, TokenImport},
 };
 use serde_json::{json, Value};
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use wiremock::{
     matchers::{body_partial_json, header, method, path, path_regex, query_param},
@@ -111,6 +112,7 @@ async fn run_to_end(http: &Http, input: RunInput, settings: &Settings) -> (RunSu
         settings,
         Local::default(),
         &CancellationToken::new(),
+        None,
         &emit,
     )
     .await;
@@ -370,6 +372,7 @@ async fn reports_a_bad_search_with_scryfalls_explanation() {
         &settings(out.path()),
         Local::default(),
         &CancellationToken::new(),
+        None,
         &emit,
     )
     .await;
@@ -402,7 +405,7 @@ async fn a_cancelled_run_cancels_its_jobs() {
     };
     let (http, settings) = (servers.http(), settings(out.path()));
     let (summary, ()) = tokio::join!(
-        run(&http, input, &settings, Local::default(), &cancel, &emit),
+        run(&http, input, &settings, Local::default(), &cancel, None, &emit),
         canceller
     );
     assert_eq!((summary.jobs, summary.cancelled), (3, 3));
@@ -440,6 +443,7 @@ async fn saves_a_list_in_its_own_folder() {
         &settings,
         Local::default(),
         &CancellationToken::new(),
+        None,
         &emit,
     )
     .await;
@@ -475,6 +479,7 @@ async fn a_list_folder_needs_the_setting_and_a_name() {
             &settings,
             Local::default(),
             &CancellationToken::new(),
+            None,
             &emit,
         )
         .await;
@@ -535,6 +540,7 @@ async fn saves_art_from_where_it_was_found_before() {
             &settings(out.path()),
             local,
             &CancellationToken::new(),
+            None,
             &|_| {},
         )
         .await;
@@ -589,6 +595,7 @@ async fn finds_art_again_when_it_has_moved() {
         &settings(out.path()),
         local,
         &CancellationToken::new(),
+        None,
         &|_| {},
     )
     .await;
@@ -640,7 +647,7 @@ async fn downloads_card_data_once_per_published_file() {
     let data = CardData::open(dir.path().to_owned());
     assert!(data.current().is_none());
     assert!(data.refresh(&http).await.unwrap());
-    assert_eq!(data.status().cards, 27);
+    assert_eq!(data.status().cards, 31);
     // The same file again isn't downloaded again — by this process or the next.
     assert!(!data.refresh(&http).await.unwrap());
     let next = CardData::open(dir.path().to_owned());
@@ -697,6 +704,7 @@ async fn looks_a_list_up_in_the_card_data_without_asking_scryfall() {
             ..Local::default()
         },
         &CancellationToken::new(),
+        None,
         &emit,
     )
     .await;
@@ -997,6 +1005,7 @@ async fn later_runs_save_the_users_copy_from_where_they_found_it() {
             ..Local::default()
         },
         &CancellationToken::new(),
+        None,
         &|event| events.lock().unwrap().push(event),
     )
     .await;
@@ -1051,6 +1060,7 @@ async fn forgets_the_users_copy_once_it_is_gone() {
             ..Local::default()
         },
         &CancellationToken::new(),
+        None,
         &|_| {},
     )
     .await;
@@ -1073,6 +1083,7 @@ async fn run_karn(servers: &Servers, history: &History, out: &Path) -> RunSummar
             ..Local::default()
         },
         &CancellationToken::new(),
+        None,
         &|_| {},
     )
     .await
@@ -1165,6 +1176,7 @@ async fn keeps_a_card_scan_a_card_scan_when_it_cant_be_checked_again() {
             ..Local::default()
         },
         &CancellationToken::new(),
+        None,
         &|event| events.lock().unwrap().push(event),
     )
     .await;
@@ -1746,6 +1758,7 @@ async fn later_runs_save_a_copy_the_user_found_of_a_split_card_saved_whole() {
             ..Local::default()
         },
         &CancellationToken::new(),
+        None,
         &|_| {},
     )
     .await;
@@ -1898,6 +1911,7 @@ async fn downloads_a_precon_decks_printings_into_a_folder_named_for_it() {
         &settings,
         Local::default(),
         &CancellationToken::new(),
+        None,
         &emit,
     )
     .await;
@@ -2009,7 +2023,7 @@ async fn lists_precons_and_cuts_their_boxes_out_of_tcgplayers_photos() {
 async fn run_events(http: &Http, input: RunInput, settings: &Settings, local: Local<'_>) -> Vec<RunEvent> {
     let events = Mutex::new(Vec::new());
     let emit = |event: RunEvent| events.lock().unwrap().push(event);
-    run(http, input, settings, local, &CancellationToken::new(), &emit).await;
+    run(http, input, settings, local, &CancellationToken::new(), None, &emit).await;
     let events = events.into_inner().unwrap();
     assert!(matches!(events.last(), Some(RunEvent::Finished { .. })));
     events
@@ -2297,4 +2311,227 @@ async fn looks_up_each_artists_website_once_as_their_art_is_saved() {
     assert!(!events
         .iter()
         .any(|event| matches!(event, RunEvent::ArtistWebsite { .. })));
+}
+
+/// A card from the card data fixture, its Scryfall image links pointed at `cdn`.
+fn bulk_card(cdn: &str, name: &str) -> Value {
+    let jsonl = String::from_utf8(fixture("default_cards.jsonl"))
+        .unwrap()
+        .replace("https://cards.scryfall.io", cdn);
+    jsonl
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|card| card["name"] == name)
+        .unwrap()
+}
+
+/// Card data with every card in the fixture, Scryfall's lookups never asked,
+/// and every image on the CDN.
+async fn tokens_setup(servers: &Servers, dir: &Path) -> CardData {
+    publish_bulk_data(servers, "2026-11-07T10:06:55.230+00:00").await;
+    let data = CardData::open(dir.to_owned());
+    data.refresh(&servers.http()).await.unwrap();
+    for at in ["/cards/collection", "/cards/search", "/cards/named"] {
+        Mock::given(path(at))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&servers.scryfall)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(JPEG.to_vec(), "image/jpeg"))
+        .mount(&servers.cdn)
+        .await;
+    data
+}
+
+/// Runs list `text` from Scryfall with `tokens` as the setting, answering
+/// [`RunEvent::TokensFound`] with `answer`; with none, nothing is there to.
+async fn run_with_tokens(
+    servers: &Servers,
+    cards: Option<&CardDb>,
+    out: &Path,
+    text: &str,
+    tokens: TokenImport,
+    answer: Option<bool>,
+) -> (RunSummary, Vec<RunEvent>) {
+    let settings = Settings {
+        sources: SourceMode::ScryfallOnly,
+        layout_folders: false,
+        tokens,
+        ..settings(out)
+    };
+    let (reply, replies) = oneshot::channel();
+    let reply = Mutex::new(answer.map(|answer| (reply, answer)));
+    let events = Mutex::new(Vec::new());
+    let emit = |event: RunEvent| {
+        if matches!(event, RunEvent::TokensFound { .. }) {
+            if let Some((reply, answer)) = reply.lock().unwrap().take() {
+                reply.send(answer).unwrap();
+            }
+        }
+        events.lock().unwrap().push(event);
+    };
+    let input = RunInput::List {
+        text: text.into(),
+        folder: None,
+    };
+    let local = Local {
+        cards,
+        ..Local::default()
+    };
+    let replies = answer.map(|_| replies);
+    let summary = run(
+        &servers.http(),
+        input,
+        &settings,
+        local,
+        &CancellationToken::new(),
+        replies,
+        &emit,
+    )
+    .await;
+    (summary, events.into_inner().unwrap())
+}
+
+/// The tokens a run asked about, and the ids and labels of the jobs it added.
+fn token_events(events: &[RunEvent]) -> (Option<Vec<String>>, Vec<(u32, String)>) {
+    let asked = events.iter().find_map(|event| match event {
+        RunEvent::TokensFound { tokens } => Some(tokens.clone()),
+        _ => None,
+    });
+    let added = events
+        .iter()
+        .filter_map(|event| match event {
+            RunEvent::Added { jobs } => Some(jobs.iter().map(|job| (job.id, job.label.clone()))),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    (asked, added)
+}
+
+#[tokio::test]
+async fn adds_the_tokens_and_emblems_a_lists_cards_make() {
+    let servers = Servers::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let data = tokens_setup(&servers, dir.path()).await;
+    let cards = data.current().unwrap();
+    let out = tempfile::tempdir().unwrap();
+
+    // Both Karns make the same Construct, and the list has Elspeth's Soldier
+    // already.
+    let text = "Karn, Scion of Urza (DOM) 1\nElspeth, Knight-Errant (ALA) 9\nKarn, Scion of Urza\nSoldier (TALA) 1";
+    let (summary, events) = run_with_tokens(&servers, Some(&cards), out.path(), text, TokenImport::Always, None).await;
+
+    let (asked, added) = token_events(&events);
+    assert_eq!(asked, None, "not asked: the setting says always");
+    assert_eq!(
+        added,
+        [
+            (5, "Construct (TDOM) 14".to_owned()),
+            (6, "Elspeth, Knight-Errant Emblem (TMED) G4".to_owned()),
+        ]
+    );
+    assert_eq!((summary.jobs, summary.done, summary.failed), (6, 6, 0), "{events:?}");
+    let saved: Vec<_> = walk(out.path()).iter().map(|file| relative(file, out.path())).collect();
+    for token in [
+        "scryfall/Construct [TDOM] {14}.jpg",
+        "scryfall/Elspeth, Knight-Errant Emblem [TMED] {G4}.jpg",
+    ] {
+        assert!(saved.contains(&token.to_owned()), "{saved:?}");
+    }
+    // Each added job is done, under its own id.
+    for id in [5, 6] {
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                RunEvent::Job { id: done, status: JobStatus::Done { .. } } if *done == id
+            )),
+            "job {id}: {events:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn adds_tokens_only_when_the_user_says_to() {
+    let servers = Servers::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let data = tokens_setup(&servers, dir.path()).await;
+    let cards = data.current().unwrap();
+    let construct = vec!["Construct (TDOM) 14".to_owned()];
+
+    for (tokens, answer, asked, jobs) in [
+        (TokenImport::Ask, Some(true), Some(construct.clone()), 2),
+        (TokenImport::Ask, Some(false), Some(construct.clone()), 1),
+        // No one to ask: they aren't looked for.
+        (TokenImport::Ask, None, None, 1),
+        (TokenImport::Never, Some(true), None, 1),
+    ] {
+        let out = tempfile::tempdir().unwrap();
+        let (summary, events) = run_with_tokens(
+            &servers,
+            Some(&cards),
+            out.path(),
+            "Karn, Scion of Urza (DOM) 1",
+            tokens,
+            answer,
+        )
+        .await;
+        let case = format!("{tokens:?}, answered {answer:?}");
+        let (was_asked, added) = token_events(&events);
+        assert_eq!(was_asked, asked, "{case}");
+        assert_eq!(added.len(), jobs - 1, "{case}");
+        assert_eq!((summary.jobs, summary.done), (jobs as u32, jobs as u32), "{case}");
+        assert!(matches!(events.last(), Some(RunEvent::Finished { .. })), "{case}");
+    }
+}
+
+#[tokio::test]
+async fn asks_scryfall_for_tokens_the_card_data_lacks() {
+    let servers = Servers::start().await;
+    let out = tempfile::tempdir().unwrap();
+    Mock::given(method("POST"))
+        .and(path("/cards/collection"))
+        .and(body_partial_json(json!({ "identifiers": [
+            { "set": "dom", "collector_number": "1" },
+        ]})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [servers.card("Karn")],
+            "not_found": [],
+        })))
+        .expect(1)
+        .mount(&servers.scryfall)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/cards/collection"))
+        .and(body_partial_json(json!({ "identifiers": [
+            { "id": "c5eafa38-5333-4ef2-9661-08074c580a32" },
+        ]})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [bulk_card(&servers.cdn.uri(), "Construct")],
+            "not_found": [],
+        })))
+        .expect(1)
+        .mount(&servers.scryfall)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(JPEG.to_vec(), "image/jpeg"))
+        .mount(&servers.cdn)
+        .await;
+
+    let (summary, events) = run_with_tokens(
+        &servers,
+        None,
+        out.path(),
+        "Karn, Scion of Urza (DOM) 1",
+        TokenImport::Ask,
+        Some(true),
+    )
+    .await;
+    let (asked, added) = token_events(&events);
+    assert_eq!(asked, Some(vec!["Construct (TDOM) 14".to_owned()]));
+    assert_eq!(added, [(2, "Construct (TDOM) 14".to_owned())]);
+    assert_eq!((summary.jobs, summary.done), (2, 2), "{events:?}");
 }

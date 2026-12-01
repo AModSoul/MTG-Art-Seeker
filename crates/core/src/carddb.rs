@@ -30,6 +30,7 @@ use crate::{card::Card, http::Http, text::fold, Error, Result, APP_ID};
 const SCHEMA: &str = "
 CREATE TABLE cards (
   id INTEGER PRIMARY KEY,
+  scryfall_id TEXT NOT NULL,
   set_code TEXT NOT NULL,
   number TEXT NOT NULL,
   released_at TEXT NOT NULL,
@@ -47,13 +48,14 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 /// date row by row.
 const INDEXES: &str = "
 CREATE INDEX cards_by_number ON cards(set_code, number);
+CREATE INDEX cards_by_scryfall_id ON cards(scryfall_id);
 CREATE INDEX names_by_name ON names(name);
 ";
 
 /// Databases are named `cards-v<SCHEMA_VERSION>-<published>.sqlite`. Changing
 /// the schema means a new version, so a database built the old way is built
 /// again rather than read.
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
 
 /// Leftovers of an update that didn't finish — a download, a half-built
 /// database — are removed once they're this old.
@@ -114,6 +116,14 @@ impl CardDb {
         self.one(
             "SELECT json FROM cards WHERE set_code = ?1 AND number = ?2 ORDER BY id LIMIT 1",
             params![set.to_lowercase(), number.to_lowercase()],
+        )
+    }
+
+    /// The printing with this Scryfall id.
+    pub fn by_id(&self, id: &str) -> Result<Option<Card>> {
+        self.one(
+            "SELECT json FROM cards WHERE scryfall_id = ?1 LIMIT 1",
+            params![id.to_lowercase()],
         )
     }
 
@@ -192,7 +202,8 @@ pub fn import(jsonl_gz: &Path, db: &Path, updated_at: &str) -> Result<u32> {
     let mut count: u32 = 0;
     {
         let mut add_card = tx.prepare(
-            "INSERT INTO cards (id, set_code, number, released_at, extra, json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO cards (id, scryfall_id, set_code, number, released_at, extra, json) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )?;
         let mut add_name = tx.prepare("INSERT INTO names (name, card, rank) VALUES (?1, ?2, ?3)")?;
         for line in reader.lines() {
@@ -212,6 +223,7 @@ pub fn import(jsonl_gz: &Path, db: &Path, updated_at: &str) -> Result<u32> {
             count += 1;
             add_card.execute(params![
                 count,
+                card.id.to_lowercase(),
                 card.set.to_lowercase(),
                 card.collector_number.to_lowercase(),
                 card.released_at.as_deref().unwrap_or_default(),
@@ -454,7 +466,9 @@ mod tests {
     use super::*;
 
     /// Real cards from Scryfall: printings of Blightsteel Colossus (one of them
-    /// a reversible card), Agadeem's Awakening, Karn, Lightning Bolt, Demonic\n    /// Tutor, and Emeritus of Woe, whose prepared spell is a Demonic Tutor.
+    /// a reversible card), Agadeem's Awakening, Karn, Lightning Bolt, Demonic
+    /// Tutor, and Emeritus of Woe, whose prepared spell is a Demonic Tutor;
+    /// and Elspeth, Knight-Errant, with Karn's and Elspeth's tokens and emblem.
     fn fixture_db(dir: &Path) -> CardDb {
         let jsonl = fs::read(format!(
             "{}/tests/fixtures/default_cards.jsonl",
@@ -467,7 +481,7 @@ mod tests {
         encoder.write_all(b"\nnot a card\n\n").unwrap();
         encoder.finish().unwrap();
         let db = dir.join("cards.sqlite");
-        assert_eq!(import(&gz, &db, "2026-11-07T10:06:55.230+00:00").unwrap(), 27);
+        assert_eq!(import(&gz, &db, "2026-11-07T10:06:55.230+00:00").unwrap(), 31);
         CardDb::open(&db).unwrap()
     }
 
@@ -488,6 +502,18 @@ mod tests {
             "Blightsteel Colossus (PLST) 2XM-235"
         );
         assert!(db.by_number("sld", "9999").unwrap().is_none());
+    }
+
+    #[test]
+    fn finds_a_printing_by_its_scryfall_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = fixture_db(dir.path());
+        let karn = db.by_number("dom", "1").unwrap().unwrap();
+        let construct = karn.related_tokens().next().unwrap();
+        let token = db.by_id(&construct.id).unwrap().unwrap();
+        assert_eq!(token.label(), "Construct (TDOM) 14");
+        assert_eq!(token.layout, "token");
+        assert!(db.by_id("00000000-0000-0000-0000-000000000000").unwrap().is_none());
     }
 
     #[test]
@@ -672,7 +698,7 @@ mod tests {
         let data = CardData::open(dir.path().to_owned());
         let status = data.status();
         assert_eq!(status.updated_at.as_deref(), Some("2026-11-07T10:06:55.230+00:00"));
-        assert_eq!((status.cards, status.updating, status.error), (27, false, None));
+        assert_eq!((status.cards, status.updating, status.error), (31, false, None));
         assert!(CardData::open(dir.path().join("missing")).current().is_none());
     }
 }

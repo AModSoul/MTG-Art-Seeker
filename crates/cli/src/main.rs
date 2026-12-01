@@ -1,7 +1,7 @@
 //! `mtg-art`: the downloader without the window. Reads the same settings file as
 //! the desktop app.
 
-use std::{path::PathBuf, process::ExitCode};
+use std::{collections::HashMap, io::IsTerminal, path::PathBuf, process::ExitCode, sync::Mutex};
 
 use clap::{ArgGroup, Parser};
 use mtg_art_core::{
@@ -152,9 +152,21 @@ async fn run(args: Args) -> Result<ExitCode, String> {
         ..Local::default()
     };
 
-    let labels = std::sync::Mutex::new(std::collections::HashMap::<u32, String>::new());
-    let on_event = |event: RunEvent| report(event, &labels);
-    let summary = engine::run(&http, input, &settings, local, &cancel, &on_event).await;
+    let labels = Mutex::new(HashMap::<u32, String>::new());
+    // Asked about tokens, the answer is typed in; with no one at the
+    // keyboard, they aren't looked for.
+    let (answer, answers) = tokio::sync::oneshot::channel();
+    let answer = Mutex::new(Some(answer));
+    let answers = std::io::stdin().is_terminal().then_some(answers);
+    let on_event = |event: RunEvent| {
+        if let RunEvent::TokensFound { tokens } = &event {
+            if let Some(answer) = answer.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                ask_about_tokens(tokens, answer);
+            }
+        }
+        report(event, &labels);
+    };
+    let summary = engine::run(&http, input, &settings, local, &cancel, answers, &on_event).await;
 
     Ok(if summary.failed + summary.partial + summary.cancelled == 0 {
         ExitCode::SUCCESS
@@ -188,7 +200,25 @@ async fn update_card_data(http: &Http, data: &CardData) {
     }
 }
 
-fn report(event: RunEvent, labels: &std::sync::Mutex<std::collections::HashMap<u32, String>>) {
+/// Lists the tokens a run found and asks, on a thread of its own so the run
+/// goes on meanwhile, whether to add them.
+fn ask_about_tokens(tokens: &[String], answer: tokio::sync::oneshot::Sender<bool>) {
+    let noun = if tokens.len() == 1 { "token" } else { "tokens" };
+    println!();
+    println!("Found {} related {noun}:", tokens.len());
+    for token in tokens {
+        println!("  {token}");
+    }
+    println!("Import them now? [y/N]");
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let yes =
+            std::io::stdin().read_line(&mut line).is_ok() && matches!(line.trim().to_lowercase().as_str(), "y" | "yes");
+        let _ = answer.send(yes);
+    });
+}
+
+fn report(event: RunEvent, labels: &Mutex<HashMap<u32, String>>) {
     let mut labels = labels.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     match event {
         RunEvent::Planned { jobs, skipped, folder } => {
@@ -199,6 +229,12 @@ fn report(event: RunEvent, labels: &std::sync::Mutex<std::collections::HashMap<u
             }
             labels.extend(jobs.into_iter().map(|JobInfo { id, label, .. }| (id, label)));
         }
+        RunEvent::Added { jobs } => {
+            println!("{} tokens to download", jobs.len());
+            labels.extend(jobs.into_iter().map(|JobInfo { id, label, .. }| (id, label)));
+        }
+        // Asked in `ask_about_tokens`.
+        RunEvent::TokensFound { .. } => {}
         RunEvent::Job { id, status } => {
             let label = labels.get(&id).map_or("?", String::as_str);
             match status {
