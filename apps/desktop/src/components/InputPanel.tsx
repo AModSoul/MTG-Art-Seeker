@@ -10,8 +10,9 @@ import {
   Textarea,
 } from "@chakra-ui/react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { LuDownload, LuFileText, LuFolderOpen, LuSquare, LuX } from "react-icons/lu";
+import { useShallow } from "zustand/react/shallow";
 
 import { api } from "@/api";
 import { DeckPicker } from "@/components/DeckPicker";
@@ -49,8 +50,28 @@ Damnation
 Karn, Scion of Urza (DOM) 1
 1 Sol Ring (C21) 263 *F*`;
 
+/** Sets part of what's about to be downloaded. The same function every render, so the
+ * memoized parts of the panel below aren't drawn again for a change that isn't theirs. */
+const setInput: ReturnType<typeof useInput.getState>["setInput"] = (patch) =>
+  useInput.getState().setInput(patch);
+const setText = (text: string) => setInput({ text });
+const setFolder = (folder: string) => setInput({ folder });
+const setFromFile = (file: ListFile) => setInput({ text: file.text, folder: file.name });
+
 export function InputPanel() {
-  const { tab, text, folder, query, presetId, deck, deckFolder, setInput } = useInput();
+  // Only what the Download button needs: each tab reads the rest itself, so a keystroke in
+  // the card list draws the list again, not the other tabs (which are drawn, though hidden).
+  const { tab, text, folder, query, presetId, deck, deckFolder } = useInput(
+    useShallow((state) => ({
+      tab: state.tab,
+      text: state.text,
+      folder: state.folder,
+      query: state.query,
+      presetId: state.presetId,
+      deck: state.deck,
+      deckFolder: state.deckFolder,
+    })),
+  );
   const running = useRun((state) => state.running);
   const parsed = useParsedList(text);
 
@@ -95,35 +116,22 @@ export function InputPanel() {
         </Tabs.List>
 
         <Tabs.Content value="list" flex="1" display="flex" flexDirection="column" gap="2" minH="0">
-          <ListInput
-            text={text}
-            parsed={parsed}
-            onChange={(value) => setInput({ text: value })}
-            onOpen={(file) => setInput({ text: file.text, folder: file.name })}
-          />
+          <ListInput text={text} parsed={parsed} onChange={setText} onOpen={setFromFile} />
           <SubFolder
             label="Folder for this list"
             placeholder="Atraxa deck"
             folder={folder}
-            onChange={(value) => setInput({ folder: value })}
+            onChange={setFolder}
           />
         </Tabs.Content>
         <Tabs.Content value="search">
-          <SearchInput query={query} onChange={(value) => setInput({ query: value })} />
+          <SearchTab />
         </Tabs.Content>
         <Tabs.Content value="preset">
-          <PresetInput presetId={presetId} onChange={(value) => setInput({ presetId: value })} />
+          <PresetTab />
         </Tabs.Content>
         <Tabs.Content value="deck" flex="1" display="flex" flexDirection="column" gap="2" minH="0">
-          <DeckPicker />
-          {deck && (
-            <SubFolder
-              label="Folder for this deck"
-              placeholder={deck.name}
-              folder={deckFolder}
-              onChange={(value) => setInput({ deckFolder: value })}
-            />
-          )}
+          <DeckTab />
         </Tabs.Content>
       </Tabs.Root>
 
@@ -203,7 +211,7 @@ function ListInput({
 }
 
 /** The folder a list's or deck's art goes in, shown when the setting for it is on. */
-function SubFolder({
+const SubFolder = memo(function SubFolder({
   label,
   placeholder,
   folder,
@@ -231,7 +239,14 @@ function SubFolder({
       />
     </Field>
   );
-}
+});
+
+/** The Search tab: what it holds is its own to read, so typing elsewhere doesn't draw it. */
+const SearchTab = memo(function SearchTab() {
+  const query = useInput((state) => state.query);
+  return <SearchInput query={query} onChange={setQuery} />;
+});
+const setQuery = (query: string) => setInput({ query });
 
 function SearchInput({ query, onChange }: { query: string; onChange: (query: string) => void }) {
   const settings = useSettings((state) => state.settings);
@@ -285,6 +300,34 @@ function SearchInput({ query, onChange }: { query: string; onChange: (query: str
   );
 }
 
+/** The Presets tab, which reads its own choice, as the Search tab does. */
+const PresetTab = memo(function PresetTab() {
+  const presetId = useInput((state) => state.presetId);
+  return <PresetInput presetId={presetId} onChange={setPresetId} />;
+});
+const setPresetId = (presetId: string) => setInput({ presetId });
+
+/** The Decks tab: the picker, and the folder for the deck picked. Its own to read, as the
+ * Search tab is. */
+const DeckTab = memo(function DeckTab() {
+  const deck = useInput((state) => state.deck);
+  const deckFolder = useInput((state) => state.deckFolder);
+  return (
+    <>
+      <DeckPicker />
+      {deck && (
+        <SubFolder
+          label="Folder for this deck"
+          placeholder={deck.name}
+          folder={deckFolder}
+          onChange={setDeckFolder}
+        />
+      )}
+    </>
+  );
+});
+const setDeckFolder = (deckFolder: string) => setInput({ deckFolder });
+
 function PresetInput({
   presetId,
   onChange,
@@ -309,7 +352,7 @@ function PresetInput({
   );
 }
 
-function OutputFolder() {
+const OutputFolder = memo(function OutputFolder() {
   const outputDir = useSettings((state) => state.settings?.outputDir);
   if (!outputDir) return null;
 
@@ -337,7 +380,7 @@ function OutputFolder() {
       </Tooltip>
     </HStack>
   );
-}
+});
 
 function listSummary(parsed: ParsedList | null): string {
   if (!parsed || (parsed.cards.length === 0 && parsed.skipped.length === 0)) return "No cards yet";

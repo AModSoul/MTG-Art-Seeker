@@ -13,6 +13,7 @@ import {
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import { LuPackage, LuX } from "react-icons/lu";
+import { useShallow } from "zustand/react/shallow";
 
 import { api } from "@/api";
 import type { DeckSearch } from "@/bindings/DeckSearch";
@@ -37,7 +38,14 @@ const BOX_HEIGHT = "40";
 /** Every precon MTGJSON lists, two to a row with a picture of its box, and a
  * search above them in Scryfall's words. */
 export function DeckPicker() {
-  const { deckQuery, deck, setInput } = useInput();
+  // Only its own: what's typed in the card list doesn't draw these again.
+  const { deckQuery, deck, setInput } = useInput(
+    useShallow((state) => ({
+      deckQuery: state.deckQuery,
+      deck: state.deck,
+      setInput: state.setInput,
+    })),
+  );
   const [limit, setLimit] = useState(DECK_PAGE);
   const found = useDeckSearch(deckQuery, limit);
 
