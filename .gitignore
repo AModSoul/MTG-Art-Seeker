@@ -12,6 +12,9 @@ dist/
 /.cursor/mcp.json
 /.vscode/mcp.json
 
+# Secret Lair drops' product shots, downloaded for reference
+/secret-lair-promos/
+
 # Storybook
 *storybook.log
 storybook-static

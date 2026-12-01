@@ -51,7 +51,7 @@ The Tauri crate embeds `apps/desktop/dist`, so `pnpm --filter desktop build` onc
 ## Rules
 
 - **Every request goes through `http::Http`.** It holds the rate limiters (Scryfall's per-endpoint
-  limits, and a gap between MTGPics requests), retries, 429 handling and the User-Agent. One `Http`
+  limits, and a gap of their own between requests to MTGPics, CardTrader and Secret Lair's store), retries, 429 handling and the User-Agent. One `Http`
   is shared by a whole run, and by the whole app, so concurrent jobs share one limit. Never call
   `reqwest` directly.
 - **Look cards up in the card data before Scryfall.** `carddb` keeps Scryfall's `default_cards`
@@ -59,6 +59,12 @@ The Tauri crate embeds `apps/desktop/dist`, so `pnpm --filter desktop build` onc
   for what it can't answer — searches, misspellings, cards newer than the copy, or no copy yet. A
   change to its schema bumps `SCHEMA_VERSION`, so existing copies are rebuilt. `history` logs
   where each printing's MTGPics art was found; both reach a run through `engine::Local`.
+- **Secret Lair drops' product shots come from a list.** `secret-lair.json` on the `data` branch
+  says where each drop's picture is on the store's image server, and the app reads it when it
+  builds its list of decks. `.github/workflows/secret-lair.yml` brings it up to date daily with
+  `cargo run -p mtg-art-core --example secret_lair_list`, reading only new drops' pages. The app
+  reads a drop's page itself only when the list doesn't have it yet or the picture has moved.
+  The `data` branch holds only that file: never merge it into `trunk`, or `trunk` into it.
 - **Wrong art is worse than Scryfall's art.** When MTGPics can't be matched with confidence — the
   page's title must name the card and its credit must match the artist — fall back to Scryfall.
   Never match on a name alone: one set can print a name many times.
