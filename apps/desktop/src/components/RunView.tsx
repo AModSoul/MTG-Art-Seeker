@@ -101,10 +101,6 @@ const PANEL_PADDING_REM = 1.25;
  * button's text. */
 const ARTIST_INSET_REM = 0.5;
 
-/** How wide the Image column grows, in rem, when there's room and its lines need
- * no more. */
-const IMAGE_MAX_REM = 23;
-
 /** The status mark's and thumbnail's columns together, in rem. */
 const FIXED_COLUMNS_REM = 7;
 
@@ -118,6 +114,10 @@ const NAME_BUTTONS_REM = 3.25;
 /** The Card column is never narrower than this, in rem, however short its names. */
 const CARD_FLOOR_REM = 12;
 
+/** The longest name the Card column shows whole, beside its row's buttons; it's
+ * never wider than this needs, and a longer name is cut short. */
+const CARD_CAP_NAME = "Okina, Temple to the Grandfathers";
+
 /** The gap between the things on an image's line, in rem (its `HStack`'s `gap="1"`). */
 const IMAGE_LINE_GAP_REM = 0.25;
 
@@ -128,37 +128,28 @@ const ICON_BUTTON_REM = 1.5;
 const IMAGE_CELL_START_REM = 0.5;
 
 /** The table's columns, as each row's grid lays them out: the status mark and
- * the thumbnail at their own widths; Image as wide as its widest line with its
- * buttons on one line when there's room (`--image-max`); and Card everything
- * else, so a name wraps as little as it can. Card is never narrower than its
- * longest name needs to fit on two lines, nor Image than its widest line with
- * its buttons folded into a menu, its source button whole (`--card-min` and
- * `--image-min`); Image gives way down to that. Where the Image column is too
- * narrow for its widest line's buttons on one line, every line folds them into
- * a menu (`data-searches` on the table). All of these come from
- * `useColumnWidths`. The window is kept wide enough for both columns'
- * narrowest, so nothing is cut short and the table doesn't scroll sideways;
- * only in a window that can't be widened (one maximized on a small screen, or
- * until it's widened) does the table, never the page, scroll sideways
- * (`--table-min`). Every track's size is set by the table's width and those
- * widths, never one cell's content, so separate rows' grids line up. */
+ * the thumbnail at their own widths; Card as wide as the run's longest name
+ * needs on one line, but no wider than CARD_CAP_NAME does, so a longer name is
+ * cut short (`--card-width`); and Image everything else, never narrower than
+ * its widest line with its buttons folded into a menu, its source button whole
+ * (`--image-min`). Where the Image column is too narrow for its widest line's
+ * buttons on one line, every line folds them into a menu (`data-searches` on
+ * the table). All of these come from `useColumnWidths`. The window is kept
+ * wide enough for both columns' narrowest, so the table doesn't scroll
+ * sideways; only in a window that can't be widened (one maximized on a small
+ * screen, or until it's widened) does the table, never the page, scroll
+ * sideways (`--table-min`). Every track's size is set by the table's width and
+ * those widths, never one cell's content, so separate rows' grids line up. */
 const COLUMNS = [
   /** A failed, partly done or cancelled card's mark. */
   "2rem",
   /** A thumbnail and its cell's padding. */
   "5rem",
-  /** A file's name, beside its row's two buttons. */
-  `minmax(var(--card-min, ${CARD_FLOOR_REM}rem), 1fr)`,
+  /** A card's name, beside its row's two buttons, and its set and number below. */
+  `var(--card-width, ${CARD_FLOOR_REM}rem)`,
   /** A saved image's source button, its buttons and its artist. */
-  `minmax(var(--image-min, 0px), var(--image-max, ${IMAGE_MAX_REM}rem))`,
+  "minmax(var(--image-min, 0px), 1fr)",
 ].join(" ");
-
-/** A saved file's name, without its folder or extension, as the Card column shows it. */
-function fileStem(path: string): string {
-  const name = path.split(/[\\/]/).pop() ?? path;
-  const dot = name.lastIndexOf(".");
-  return dot > 0 ? name.slice(0, dot) : name;
-}
 
 /** Where a saved file came from and its size in pixels, as its source button reads. */
 function sourceLine(file: SavedFile): string {
@@ -168,12 +159,6 @@ function sourceLine(file: SavedFile): string {
 /** A saved file's size in pixels, or a dash when its header couldn't be read. */
 function imageSize(file: SavedFile): string {
   return file.size ? `${file.size.width} × ${file.size.height}` : "—";
-}
-
-/** A saved file's artist, after its face's name when its row has more than one
- * image, so each is still named. */
-function artistLine(file: SavedFile, manyImages: boolean): string {
-  return manyImages ? `${file.face} · ${file.artist}` : file.artist;
 }
 
 /** Every file the run has saved. */
@@ -377,7 +362,7 @@ function cardNames(job: JobView): MeasuredName[] {
     switch (line.kind) {
       case "saved":
         // The first saved file's line is the one with the buttons.
-        return [{ text: fileStem(line.file.path), weight: 500, buttons: index === 0 }];
+        return [{ text: line.file.face, weight: 500, buttons: index === 0 }];
       case "missing":
         return [{ text: line.face, weight: 400, buttons: false }];
       case "none":
@@ -388,38 +373,21 @@ function cardNames(job: JobView): MeasuredName[] {
   });
 }
 
-/** How wide each name must be set to fit on two lines, by font and name, once
- * that font has loaded. Cleared when it grows large. */
-const twoLineWidths = new Map<string, number>();
+/** How wide each name is set on one line, by font and name, once that font has
+ * loaded. Cleared when it grows large. */
+const nameWidths = new Map<string, number>();
 
-/** How wide a job's widest names must be set, without and beside its row's
+/** How wide a job's widest names are set, without and beside its row's
  * buttons, in the cells' font (`font`): kept for the job until it changes, so
  * a run's events measure only the jobs they change. */
 const jobNameWidths = new WeakMap<JobView, { font: string; plain: number; beside: number }>();
 
 let measuring: CanvasRenderingContext2D | null | undefined;
 
-/** How wide `text` must be set to fit on two lines: the wider of its two
- * parts at the break that evens them out best. It breaks only at the spaces a
- * browser breaks a line at, not a no-break space; a name with none needs its
- * whole width. A hyphen could break a line too, but a browser doesn't break at
- * every one, so it's left out, which errs wide. */
-function twoLineWidth(context: CanvasRenderingContext2D, text: string): number {
-  const width = (part: string) => context.measureText(part).width;
-  let narrowest = width(text);
-  for (const space of text.matchAll(/[ \t\n\r\f]+/g)) {
-    const first = text.slice(0, space.index);
-    const second = text.slice(space.index + space[0].length);
-    narrowest = Math.min(narrowest, Math.max(width(first), width(second)));
-  }
-  return narrowest;
-}
-
 /** What `useColumnWidths` last set on the table, so it sets only what changes. */
 interface ColumnWidths {
-  cardMin: number;
+  cardWidth: number;
   imageMin: number;
-  imageMax: number;
   runPanelMin: number;
   searches: "inline" | "menu";
 }
@@ -427,15 +395,15 @@ interface ColumnWidths {
 /** Sets the table's columns' widths, in pixels (see COLUMNS), and hands the
  * run panel's narrowest to `useLayout`:
  *
- * - `--card-min`: wide enough for the run's longest name to fit on two lines,
- *   beside its row's buttons if it has them. Taken from all its jobs, so
- *   filtering doesn't change it.
+ * - `--card-width`: wide enough for the run's longest name on one line, beside
+ *   its row's buttons if it has them, but no wider than CARD_CAP_NAME needs
+ *   beside them. Taken from all its jobs, so filtering doesn't change it.
  * - `--image-min`: wide enough for the widest image line the table shows, its
  *   source button whole and the buttons after it folded into a menu, with no
  *   room kept for a page button it doesn't have.
- * - `--image-max`: wide enough for that line with its buttons on one line.
- * - `data-searches`: whether the Image column is wide enough for that, and the
- *   lines show their buttons on one line ("inline") or in a menu ("menu").
+ * - `data-searches`: whether the Image column is wide enough for that line
+ *   with its buttons on one line, and the lines show their buttons on one line
+ *   ("inline") or in a menu ("menu").
  *
  * The source buttons never shrink; a ResizeObserver reports their widths as
  * they're drawn and whenever they change (as the font loads, say), and the
@@ -490,38 +458,45 @@ function useColumnWidths(
       const style = getComputedStyle(element.querySelector("td") ?? element);
       const letterSpacing = style.letterSpacing === "normal" ? "0px" : style.letterSpacing;
       const font = `${style.fontSize} ${style.fontFamily} ${letterSpacing}`;
-      if (twoLineWidths.size > 20_000) twoLineWidths.clear();
+      if (nameWidths.size > 20_000) nameWidths.clear();
       const waitingFor = new Set<string>();
+
+      /** How wide `text` is set on one line in the cells' font at `weight`,
+       * and whether that font had loaded to measure it. */
+      const nameWidth = (text: string, weight: number): { width: number; loaded: boolean } => {
+        const nameFont = `${weight} ${style.fontSize} ${style.fontFamily}`;
+        const key = `${nameFont}\n${letterSpacing}\n${text}`;
+        const known = nameWidths.get(key);
+        if (known !== undefined) return { width: known, loaded: true };
+        context.font = nameFont;
+        context.letterSpacing = letterSpacing;
+        const width = context.measureText(text).width;
+        // Measured in a fallback font until the real one loads: not kept.
+        const loaded = document.fonts.check(nameFont);
+        if (loaded) nameWidths.set(key, width);
+        else waitingFor.add(nameFont);
+        return { width, loaded };
+      };
+
       let plain = 0;
       let beside = 0;
       for (const job of allJobs) {
         let widths = jobNameWidths.get(job);
         if (widths?.font !== font) {
-          let loaded = true;
+          let allLoaded = true;
           widths = { font, plain: 0, beside: 0 };
           for (const name of cardNames(job)) {
-            const nameFont = `${name.weight} ${style.fontSize} ${style.fontFamily}`;
-            const key = `${nameFont}\n${letterSpacing}\n${name.text}`;
-            let width = twoLineWidths.get(key);
-            if (width === undefined) {
-              context.font = nameFont;
-              context.letterSpacing = letterSpacing;
-              width = twoLineWidth(context, name.text);
-              // Measured in a fallback font until the real one loads: not kept.
-              if (document.fonts.check(nameFont)) twoLineWidths.set(key, width);
-              else {
-                loaded = false;
-                waitingFor.add(nameFont);
-              }
-            }
+            const { width, loaded } = nameWidth(name.text, name.weight);
+            allLoaded &&= loaded;
             if (name.buttons) widths.beside = Math.max(widths.beside, width);
             else widths.plain = Math.max(widths.plain, width);
           }
-          if (loaded) jobNameWidths.set(job, widths);
+          if (allLoaded) jobNameWidths.set(job, widths);
         }
         plain = Math.max(plain, widths.plain);
         beside = Math.max(beside, widths.beside);
       }
+      const cap = nameWidth(CARD_CAP_NAME, 500).width;
       // A font the names need but no text on the page has asked for yet.
       for (const waiting of waitingFor) void document.fonts.load(waiting);
 
@@ -559,31 +534,32 @@ function useColumnWidths(
       // The cell's padding either side of its line.
       const imagePadding = IMAGE_CELL_START_REM * rem + SCROLLBAR_ROOM_PX;
       const imageMin = Math.ceil(folded) + imagePadding;
-      const cardMin = Math.max(
-        CARD_FLOOR_REM * rem,
-        // A pixel to spare for rounding, so a name doesn't spill onto a third line.
-        Math.ceil(plain) + 1 + CELL_PADDING_REM * rem,
-        Math.ceil(beside) + 1 + (CELL_PADDING_REM + NAME_BUTTONS_REM) * rem,
+      // A pixel to spare for rounding, so a name that fits isn't cut short.
+      const besideButtons = (width: number) =>
+        Math.ceil(width) + 1 + (CELL_PADDING_REM + NAME_BUTTONS_REM) * rem;
+      const cardWidth = Math.min(
+        besideButtons(cap),
+        Math.max(
+          CARD_FLOOR_REM * rem,
+          Math.ceil(plain) + 1 + CELL_PADDING_REM * rem,
+          besideButtons(beside),
+        ),
       );
-      const tableMin = FIXED_COLUMNS_REM * rem + cardMin + imageMin;
+      const tableMin = FIXED_COLUMNS_REM * rem + cardWidth + imageMin;
       const widths: ColumnWidths = {
-        cardMin,
+        cardWidth,
         imageMin,
-        imageMax: Math.max(imageMin, IMAGE_MAX_REM * rem, Math.ceil(inline) + imagePadding),
         // The table's, its panel's padding and the border round the table.
         runPanelMin: Math.ceil(tableMin + 2 * PANEL_PADDING_REM * rem + 2),
         searches: last?.searches ?? "menu",
       };
-      if (widths.cardMin !== last?.cardMin) {
-        element.style.setProperty("--card-min", `${widths.cardMin}px`);
+      if (widths.cardWidth !== last?.cardWidth) {
+        element.style.setProperty("--card-width", `${widths.cardWidth}px`);
       }
       if (widths.imageMin !== last?.imageMin) {
         element.style.setProperty("--image-min", `${widths.imageMin}px`);
       }
-      if (widths.imageMax !== last?.imageMax) {
-        element.style.setProperty("--image-max", `${widths.imageMax}px`);
-      }
-      if (widths.cardMin !== last?.cardMin || widths.imageMin !== last?.imageMin) {
+      if (widths.cardWidth !== last?.cardWidth || widths.imageMin !== last?.imageMin) {
         element.style.setProperty("--table-min", `${tableMin}px`);
       }
       if (widths.runPanelMin !== last?.runPanelMin) {
@@ -690,7 +666,6 @@ function Lines({
 const JobRow = memo(function JobRow({ job }: { job: JobView }) {
   const { status } = job;
   const lines = rowLines(job);
-  const manyImages = lines.length > 1;
   const first = status.state === "done" ? status.files[0] : undefined;
 
   return (
@@ -727,7 +702,7 @@ const JobRow = memo(function JobRow({ job }: { job: JobView }) {
                 </Text>
               </Tooltip>
             ) : (
-              <ImageLine job={job.id} line={line} manyImages={manyImages} />
+              <ImageLine job={job.id} line={line} />
             )
           }
         </Lines>
@@ -736,9 +711,10 @@ const JobRow = memo(function JobRow({ job }: { job: JobView }) {
   );
 });
 
-/** A line's name in the Card column: the file it saved, the face it found no
- * art for, or, for a card that failed or was cancelled, its label. Cut short
- * after two lines; the thumbnail's tooltip has the whole path. */
+/** A line's name in the Card column: the face it saved, with its set and number
+ * below; the face it found no art for; or, for a card that failed or was
+ * cancelled, its label. On one line, cut short if the column is too narrow (see
+ * CARD_CAP_NAME); the thumbnail's tooltip has the file's whole path. */
 function CardName({ job, line, index }: { job: JobView; line: Line; index: number }) {
   switch (line.kind) {
     case "waiting":
@@ -749,19 +725,24 @@ function CardName({ job, line, index }: { job: JobView; line: Line; index: numbe
       );
     case "saved":
       return (
-        <Text flex="1" minW="0" fontWeight="medium" lineClamp={2}>
-          {fileStem(line.file.path)}
-        </Text>
+        <Stack gap="0.5" flex="1" minW="0">
+          <Text fontWeight="medium" truncate>
+            {line.file.face}
+          </Text>
+          <Text fontSize="xs" color="fg.muted" truncate>
+            {line.file.set} {line.file.number}
+          </Text>
+        </Stack>
       );
     case "missing":
       return (
-        <Text flex="1" minW="0" color="fg.muted" lineClamp={2}>
+        <Text flex="1" minW="0" color="fg.muted" truncate>
           {line.face}
         </Text>
       );
     case "none":
       return index === 0 ? (
-        <Text flex="1" minW="0" fontWeight="medium" lineClamp={2}>
+        <Text flex="1" minW="0" fontWeight="medium" truncate>
           {job.label}
         </Text>
       ) : null;
@@ -899,8 +880,9 @@ function Thumbnail({ line }: { line: Line }) {
 }
 
 /** A line's image: where it came from and its size, to choose another source
- * from, with what else can be done with it; and its artist below. */
-function ImageLine({ job, line, manyImages }: { job: number; line: Line; manyImages: boolean }) {
+ * from, with what else can be done with it; and its artist below. Its face is
+ * named on the same line in the Card column. */
+function ImageLine({ job, line }: { job: number; line: Line }) {
   switch (line.kind) {
     case "waiting":
       return (
@@ -919,9 +901,9 @@ function ImageLine({ job, line, manyImages }: { job: number; line: Line; manyIma
             <Spacer />
             <FileAction job={job} file={file} />
           </HStack>
-          {/* Cut short only if a face's name and artist outrun the column. */}
+          {/* Cut short only if the artist outruns the column. */}
           <Text fontSize="xs" color="fg.muted" ps={`${ARTIST_INSET_REM}rem`} truncate>
-            {artistLine(file, manyImages)}
+            {file.artist}
           </Text>
         </Stack>
       );
