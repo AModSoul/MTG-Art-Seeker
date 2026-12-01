@@ -15,10 +15,11 @@ import {
   isWindowMaximized,
   minimizeWindow,
   onWindowResized,
+  setMinWindowWidth,
   toggleMaximizeWindow,
   windowFrame,
 } from "../src/appWindow.ts";
-import { useCardAnvil, useInput, useRun, useSettings } from "../src/store.ts";
+import { useCardAnvil, useInput, useLayout, useRun, useSettings } from "../src/store.ts";
 import { system } from "../src/theme.ts";
 
 // Storybook has no Tauri backend, so every module that reaches it is mocked.
@@ -81,6 +82,7 @@ const preview: Preview = {
     mocked(closeWindow).mockResolvedValue();
     mocked(isWindowMaximized).mockResolvedValue(false);
     mocked(onWindowResized).mockResolvedValue(() => {});
+    mocked(setMinWindowWidth).mockResolvedValue();
 
     // Every story starts from the app's initial state, with settings loaded
     // and no toasts left over from the story before.
@@ -89,6 +91,7 @@ const preview: Preview = {
     useInput.setState(useInput.getInitialState(), true);
     useRun.setState(useRun.getInitialState(), true);
     useCardAnvil.setState(useCardAnvil.getInitialState(), true);
+    useLayout.setState(useLayout.getInitialState(), true);
     useSettings.setState({ ...useSettings.getInitialState(), settings: defaultSettings }, true);
   },
 };

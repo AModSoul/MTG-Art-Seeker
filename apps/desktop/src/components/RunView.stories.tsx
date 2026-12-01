@@ -14,7 +14,7 @@ import {
 import { defaultSettings } from "@/__fixtures__/settings";
 import { api } from "@/api";
 import type { KnownSource } from "@/bindings/KnownSource";
-import { type JobView, useRun } from "@/store";
+import { type JobView, useLayout, useRun } from "@/store";
 
 import { RunView } from "./RunView";
 
@@ -625,6 +625,19 @@ function fits(element: HTMLElement): boolean {
   return element.scrollWidth <= element.clientWidth;
 }
 
+/** Whether every saved image's source button is whole and inside its cell. */
+function sourceButtonsWhole(canvas: { getAllByRole: typeof screen.getAllByRole }): boolean {
+  const buttons = canvas.getAllByRole("button", { name: /: choose where .*'s art comes from$/ });
+  return buttons.every((button) => {
+    const cell = button.closest("td");
+    return (
+      fits(button) &&
+      cell !== null &&
+      button.getBoundingClientRect().right <= cell.getBoundingClientRect().right
+    );
+  });
+}
+
 /** Every saved image's source button, and the artist on a line below it, fit
  * uncut beside the buttons that follow. */
 export const ImageLines: Story = {
@@ -675,40 +688,46 @@ const longArtistFile = {
   artist: "Christopher Moeller & Rebecca Guay-Mitchell",
 };
 
-/** The longest card name there is, and an artist credit as long, in a narrow
- * window: the table stays as wide as the window, never scrolling sideways. A file
- * name too long for the Card column is cut short after two lines, and the buttons
- * that look for a larger copy fold into a menu. */
+/** The jobs the long-name stories show. */
+function longNameJobs(): JobView[] {
+  return [
+    {
+      ...karnJob,
+      label: LONG_LABEL,
+      status: { state: "done", files: [longFaceFile], missing: [] },
+    },
+    { ...delverJob, status: { state: "done", files: [longArtistFile], missing: [] } },
+  ];
+}
+
+/** Whether the long card's name shows whole, on two lines. */
+function longNameWhole(canvas: { getByText: typeof screen.getByText }): boolean {
+  const label = canvas.getByText(LONG_FILE_NAME);
+  return label.scrollHeight <= label.clientHeight && lineCount(label) === 2;
+}
+
+/** The longest card name there is, and an artist credit as long, in a panel
+ * only just wide enough for them: the name shows whole on two lines beside its
+ * row's buttons, the source buttons whole, and the table fits the panel, never
+ * scrolling sideways. The buttons that look for a larger copy fold into a menu. */
 export const LongNames: Story = {
   decorators: [
     (Story) => (
-      <div style={{ width: "600px" }}>
+      <div style={{ width: "760px" }}>
         <Story />
       </div>
     ),
   ],
   beforeEach: () => {
-    useRun.setState({
-      runId: 1,
-      jobs: [
-        {
-          ...karnJob,
-          label: LONG_LABEL,
-          status: { state: "done", files: [longFaceFile], missing: [] },
-        },
-        { ...delverJob, status: { state: "done", files: [longArtistFile], missing: [] } },
-      ],
-    });
+    useRun.setState({ runId: 1, jobs: longNameJobs() });
   },
   play: async ({ canvas }) => {
-    // The card's name, beside its row's buttons: two lines, and no more.
-    const label = canvas.getByText(LONG_FILE_NAME);
-    await waitFor(() => expect(lineCount(label)).toBe(2));
+    await waitFor(() => expect(longNameWhole(canvas)).toBe(true));
+    await waitFor(() => expect(sourceButtonsWhole(canvas)).toBe(true));
 
-    // The table fits the window: nothing to scroll sideways.
-    const table = canvas.getByRole("table");
-    await expect(table.offsetWidth).toBeLessThanOrEqual(600);
-    const viewport = table.closest<HTMLElement>("[data-part=viewport]");
+    // The panel asks for no more room than it has, and the table fits it.
+    await expect(useLayout.getState().runPanelMin).toBeLessThanOrEqual(760);
+    const viewport = canvas.getByRole("table").closest<HTMLElement>("[data-part=viewport]");
     await expect(viewport && fits(viewport)).toBe(true);
 
     // A button for each site would outrun the Image column, so they're a menu.
@@ -722,6 +741,58 @@ export const LongNames: Story = {
     await waitFor(() => expect(lens).toBeVisible());
     await userEvent.click(lens);
     await expect(api.findLargerCopy).toHaveBeenCalledWith(1, 2, 0, "lens", expect.any(Function));
+  },
+};
+
+/** The same names in a panel too narrow for them: neither column gives way, so
+ * nothing is cut short. The panel asks for the room it needs, which `App` keeps
+ * the window at least as wide as; until it is, the table scrolls sideways inside
+ * its panel, and nothing spills out of the panel. */
+export const NarrowPanel: Story = {
+  decorators: [
+    (Story) => (
+      <div style={{ width: "500px" }}>
+        <Story />
+      </div>
+    ),
+  ],
+  beforeEach: () => {
+    useRun.setState({ runId: 1, jobs: longNameJobs() });
+  },
+  play: async ({ canvas, canvasElement }) => {
+    await waitFor(() => expect(longNameWhole(canvas)).toBe(true));
+    await waitFor(() => expect(sourceButtonsWhole(canvas)).toBe(true));
+    await expect(useLayout.getState().runPanelMin).toBeGreaterThan(500);
+
+    // At its narrowest, the Image column keeps no room for a page button these
+    // images don't have: the search button sits just after the source button,
+    // two gaps (0.5rem) along, as the first site button does in a wider one.
+    for (const face of ["Avacyn's Collar, the Symbol of Her Church", "Lightning Bolt"]) {
+      const source = canvas.getByRole("button", {
+        name: new RegExp(`: choose where ${face}'s art comes from$`),
+      });
+      const search = canvas.getByRole("button", {
+        name: `Look for a larger copy of ${face}'s art`,
+      });
+      const cell = search.closest("td");
+      // Once the Image column has followed the source buttons as their font loaded.
+      await waitFor(() => {
+        const between = search.getBoundingClientRect().left - source.getBoundingClientRect().right;
+        expect(between).toBeGreaterThanOrEqual(7);
+        expect(between).toBeLessThanOrEqual(10);
+        // And it keeps clear of the scrollbar, inside its cell's padding, as in a wider one.
+        const room = cell
+          ? cell.getBoundingClientRect().right - search.getBoundingClientRect().right
+          : 0;
+        expect(room).toBeGreaterThanOrEqual(9.5);
+      });
+    }
+
+    // The table scrolls, not the page.
+    const viewport = canvas.getByRole("table").closest<HTMLElement>("[data-part=viewport]");
+    await expect(viewport && fits(viewport)).toBe(false);
+    const panel = canvasElement.firstElementChild;
+    await expect(panel instanceof HTMLElement && fits(panel)).toBe(true);
   },
 };
 
