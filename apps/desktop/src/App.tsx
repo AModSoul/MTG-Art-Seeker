@@ -7,13 +7,58 @@ import { InputPanel } from "@/components/InputPanel";
 import { PageImagesDialog } from "@/components/PageImagesDialog";
 import { RunView } from "@/components/RunView";
 import { TokensDialog } from "@/components/TokensDialog";
-import { setMinWindowWidth } from "@/appWindow";
+import { onWindowResized, setMinWindowWidth } from "@/appWindow";
 import { ScrollArea } from "@mtg-art/ui/scroll-area";
 import { showError } from "@/notify";
 import { useLayout, useSettings } from "@/store";
 
 /** The input panel's width, in pixels, whatever the window's. */
 const INPUT_PANEL_WIDTH = 400;
+
+/** How long the window's size must hold still, in milliseconds, before it's checked again. */
+const RESIZE_SETTLES_MS = 150;
+
+/** Keeps the window wide enough for both panels: as the run panel's narrowest changes, and
+ * again once a resize settles, since a window maximized or full screen as it changed is only
+ * widened once it's back to its own size. */
+function useWindowWideEnough() {
+  const runPanelMin = useLayout((state) => state.runPanelMin);
+
+  useEffect(() => {
+    keepWideEnough(runPanelMin);
+  }, [runPanelMin]);
+
+  useEffect(() => {
+    let current = true;
+    let stop: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settled = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => keepWideEnough(useLayout.getState().runPanelMin), RESIZE_SETTLES_MS);
+    };
+    onWindowResized(settled).then(
+      (unlisten) => {
+        if (current) stop = unlisten;
+        else unlisten();
+      },
+      () => {},
+    );
+    return () => {
+      current = false;
+      clearTimeout(timer);
+      stop?.();
+    };
+  }, []);
+}
+
+function keepWideEnough(runPanelMin: number) {
+  setMinWindowWidth(INPUT_PANEL_WIDTH + runPanelMin).catch((cause: unknown) =>
+    // One toast, however many tries fail.
+    showError("Couldn't keep the window wide enough for the table", cause, {
+      id: "window-min-width",
+    }),
+  );
+}
 
 export function App() {
   const loaded = useSettings((state) => state.settings !== null);
@@ -23,12 +68,7 @@ export function App() {
     void load();
   }, [load]);
 
-  const runPanelMin = useLayout((state) => state.runPanelMin);
-  useEffect(() => {
-    setMinWindowWidth(INPUT_PANEL_WIDTH + runPanelMin).catch((cause: unknown) =>
-      showError("Couldn't keep the window wide enough for the table", cause),
-    );
-  }, [runPanelMin]);
+  useWindowWideEnough();
 
   return (
     <Flex direction="column" h="100vh" bg="bg">

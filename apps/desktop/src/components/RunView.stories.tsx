@@ -667,6 +667,67 @@ export const ImageLines: Story = {
   },
 };
 
+/** Whether every image line's buttons end inside its cell's padding, clear of
+ * the scrollbar, whether they're on one line or in a menu. */
+function imageLinesFit(table: HTMLElement): boolean {
+  return [...table.querySelectorAll("[data-source-button]")].every((source) => {
+    const line = source.parentElement;
+    const cell = source.closest("td");
+    if (!line || !cell) return false;
+    const right = Math.max(
+      ...[...line.querySelectorAll("button")]
+        .map((button) => button.getBoundingClientRect())
+        .filter((box) => box.width > 0)
+        .map((box) => box.right),
+    );
+    return right <= cell.getBoundingClientRect().right - 10 + 0.5;
+  });
+}
+
+/** Art found on the web, with a wide source label and a page button, as the
+ * window narrows: the Image column puts its buttons on one line while it has
+ * room for the widest line's, and folds them into a menu once it hasn't, so no
+ * line's buttons ever run past its cell or under the scrollbar. */
+export const WideSourceLabel: Story = {
+  decorators: [
+    (Story) => (
+      <div data-testid="panel" style={{ width: "1000px" }}>
+        <Story />
+      </div>
+    ),
+  ],
+  beforeEach: () => {
+    useRun.setState({
+      runId: 1,
+      jobs: [
+        ...finishedJobs,
+        {
+          ...karnJob,
+          id: 99,
+          images: 1,
+          status: {
+            state: "done",
+            files: [{ ...foundBoltFile, size: { width: 4000, height: 5600 } }],
+            missing: [],
+          },
+        },
+      ],
+    });
+  },
+  play: async ({ canvas }) => {
+    const table = canvas.getByRole("table");
+    // The decorator's frame, which stands in for the run panel.
+    const frame = canvas.getByTestId("panel");
+
+    await waitFor(() => expect(table.dataset.searches).toBe("inline"));
+    for (let width = 1000; width >= 600; width -= 10) {
+      frame.style.width = `${width}px`;
+      await waitFor(() => expect(imageLinesFit(table)).toBe(true));
+    }
+    await expect(table.dataset.searches).toBe("menu");
+  },
+};
+
 /** A card with the longest name there is, as a list names it. */
 const LONG_LABEL = "Avacyn's Collar, the Symbol of Her Church (SLD) 1234";
 
@@ -751,7 +812,7 @@ export const LongNames: Story = {
 export const NarrowPanel: Story = {
   decorators: [
     (Story) => (
-      <div style={{ width: "500px" }}>
+      <div data-testid="panel" style={{ width: "500px" }}>
         <Story />
       </div>
     ),
@@ -759,7 +820,7 @@ export const NarrowPanel: Story = {
   beforeEach: () => {
     useRun.setState({ runId: 1, jobs: longNameJobs() });
   },
-  play: async ({ canvas, canvasElement }) => {
+  play: async ({ canvas }) => {
     await waitFor(() => expect(longNameWhole(canvas)).toBe(true));
     await waitFor(() => expect(sourceButtonsWhole(canvas)).toBe(true));
     await expect(useLayout.getState().runPanelMin).toBeGreaterThan(500);
@@ -791,8 +852,8 @@ export const NarrowPanel: Story = {
     // The table scrolls, not the page.
     const viewport = canvas.getByRole("table").closest<HTMLElement>("[data-part=viewport]");
     await expect(viewport && fits(viewport)).toBe(false);
-    const panel = canvasElement.firstElementChild;
-    await expect(panel instanceof HTMLElement && fits(panel)).toBe(true);
+    // The decorator's frame, which stands in for the run panel.
+    await expect(fits(canvas.getByTestId("panel"))).toBe(true);
   },
 };
 
