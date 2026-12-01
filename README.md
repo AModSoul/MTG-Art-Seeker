@@ -81,6 +81,12 @@ folder, named in the field under the list. Opening a list file fills that field 
 name; leave it empty to save in the save folder itself. The Decks tab has the same field, which
 picking a deck fills in with the deck's name.
 
+**Related tokens.** Once a run has looked up its cards, it finds the tokens and emblems they make,
+the printings Scryfall links each card to, and lists them, asking whether to import them. **Import
+tokens** adds them to the end of the run, each saved as any card is; **Don't ask again** makes your
+answer the setting, so later runs import them or leave them without asking. The command line tool
+asks the same at the terminal, and when nobody's there to answer, doesn't look for them.
+
 **Find a larger copy.** Scryfall's art is small. Next to each image, six buttons open a window of
 the app's own to look for a bigger one: Google Lens, searching for that art; a search for the
 card's artist on ArtStation, DeviantArt or Pixiv, or on Instagram through Google; and the artist's
@@ -137,6 +143,7 @@ With **Send each download to Card Anvil** on, every run that saves art is sent w
 | A folder for each list           | Off                            | named in a field under the card list                                                                       |
 | Folders                          | Source and layout              | a folder per card type can be added                                                                        |
 | Replace files of one name        | On                             | otherwise the new file is numbered: `Name (1).jpg`                                                         |
+| Related tokens                   | Always ask                     | or always import, or never import, the tokens and emblems a download's cards make                          |
 | Card Anvil app                   | Found automatically            | or a copy you choose, such as a development build                                                          |
 | Send each download to Card Anvil | Off                            | when a download finishes with art saved, and wasn't cancelled                                              |
 
