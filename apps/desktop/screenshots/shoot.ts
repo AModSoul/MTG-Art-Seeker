@@ -37,6 +37,22 @@ const SCENES: Scene[] = [
   { name: "results", recording: "list", schemes: ["light", "dark"] },
   { name: "decks", recording: "deck", schemes: ["light", "dark"] },
   {
+    name: "decks-list",
+    recording: "deck",
+    schemes: ["light", "dark"],
+    act: async (page) => {
+      // The radio itself is hidden; its label is the button.
+      await page
+        .locator("label")
+        .filter({ has: page.getByRole("radio", { name: "List" }) })
+        .click();
+      await page.getByRole("radiogroup", { name: "Precon decks" }).waitFor();
+      await shownImagesLoaded(page);
+      // Off the button it clicked, so it doesn't show as hovered.
+      await page.mouse.move(0, 799);
+    },
+  },
+  {
     name: "find-copy",
     recording: "list",
     schemes: ["dark"],
@@ -76,6 +92,18 @@ const SCENES: Scene[] = [
     },
   },
 ];
+
+/** Waits until every image on screen has loaded; those below are lazy, and never will. */
+async function shownImagesLoaded(page: Page) {
+  await page.waitForFunction(() =>
+    [...document.images]
+      .filter((image) => {
+        const box = image.getBoundingClientRect();
+        return box.width > 0 && box.bottom > 0 && box.top < window.innerHeight;
+      })
+      .every((image) => image.complete && image.naturalWidth > 0),
+  );
+}
 
 /** What each recording is a run of. The deck is found as the picker would find it. */
 const RECORD_ARGS: Record<Scene["recording"], string[]> = {
@@ -179,15 +207,7 @@ try {
       await page.goto(url);
       await page.getByRole("button", { name: "Download art" }).click();
       await page.getByText("Finished", { exact: true }).waitFor();
-      // Every image on screen has loaded; those below are lazy, and never will.
-      await page.waitForFunction(() =>
-        [...document.images]
-          .filter((image) => {
-            const box = image.getBoundingClientRect();
-            return box.width > 0 && box.bottom > 0 && box.top < window.innerHeight;
-          })
-          .every((image) => image.complete && image.naturalWidth > 0),
-      );
+      await shownImagesLoaded(page);
       // Out of the way, so nothing shows as hovered unless the scene hovers it.
       await page.mouse.move(0, 799);
       await scene.act?.(page);

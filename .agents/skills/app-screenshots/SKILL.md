@@ -48,6 +48,7 @@ They're the app window's default size, 1340 × 800, at 150%, as on a Windows lap
 | ---------------------- | -------------------------------------------------------- | --------------------------------------------- |
 | `results-{light,dark}` | The 10-card list in `screenshots/cards.txt`, downloaded  | README's top; the site's front page           |
 | `decks-{light,dark}`   | Decks tab, `set:eoc`, World Shaper picked and downloaded | README, "Using it"                            |
+| `decks-list-{light,dark}` | The same, its decks laid out as a list                | README, "Using it"                            |
 | `find-copy-dark`       | Sol Ring's Google Lens button's tooltip                  | README, "Using it"                            |
 | `sources-dark`         | Karn's source menu open: where its art is known to be    | README, "Using it"                            |
 | `settings-dark`        | The settings drawer                                      | README, "Settings"                            |
