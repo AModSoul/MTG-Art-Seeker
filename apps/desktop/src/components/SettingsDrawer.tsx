@@ -15,6 +15,7 @@ import { LuExternalLink, LuFolderOpen, LuSettings } from "react-icons/lu";
 import { api } from "@/api";
 import type { CardAnvilStatus } from "@/bindings/CardAnvilStatus";
 import type { CardDataStatus } from "@/bindings/CardDataStatus";
+import type { FullCardMode } from "@/bindings/FullCardMode";
 import type { Printing } from "@/bindings/Printing";
 import type { ScryfallImage } from "@/bindings/ScryfallImage";
 import type { Settings } from "@/bindings/Settings";
@@ -56,6 +57,21 @@ const SCRYFALL_IMAGES: Option<ScryfallImage>[] = [
   { value: "artCrop", label: "Art crop (JPEG)" },
   { value: "fullCard", label: "Full card scan (PNG)" },
 ];
+
+const FULL_CARD_MODES: Option<FullCardMode>[] = [
+  { value: "off", label: "Off" },
+  { value: "always", label: "Always" },
+  { value: "ifNoMtgpics", label: "When MTGPics has no art" },
+];
+
+/** What each full-card mode does, said under its select. */
+const FULL_CARD_HELP: Record<FullCardMode, string> = {
+  off: "Every card gets its art.",
+  always:
+    "Cards this Scryfall search finds get Scryfall's full card scan instead of their art, and skip MTGPics.",
+  ifNoMtgpics:
+    "Cards this Scryfall search finds get their art from MTGPics when it has it, and Scryfall's full card scan when it doesn't.",
+};
 
 const TOKEN_IMPORTS: Option<TokenImport>[] = [
   { value: "ask", label: "Always ask" },
@@ -285,11 +301,12 @@ const QUERY_CHECK_MS = 500;
  * it can't run it. */
 type QueryCheck = { query: string } & ({ total: number } | { error: string });
 
-/** The switch and the Scryfall search that choose which cards get Scryfall's
- * full card scan, with how many cards the search finds once typing pauses. */
+/** When cards get Scryfall's full card scan, and the Scryfall search that
+ * chooses them, with how many cards it finds once typing pauses. */
 function FullCardRule({ settings }: { settings: Settings }) {
   const update = useSettings((state) => state.update);
-  const { fullCardForMatches: on, fullCardQuery: query } = settings;
+  const { fullCard: mode, fullCardQuery: query } = settings;
+  const on = mode !== "off";
   const [check, setCheck] = useState<QueryCheck | null>(null);
   useEffect(() => {
     const trimmed = query.trim();
@@ -312,12 +329,13 @@ function FullCardRule({ settings }: { settings: Settings }) {
 
   return (
     <>
-      <SwitchField
-        label="Full card scan for some cards"
-        helperText="Cards this Scryfall search finds get Scryfall's full card scan instead of their art, and skip MTGPics."
-        checked={on}
-        onCheckedChange={(event) => update({ fullCardForMatches: event.checked })}
-      />
+      <Field label="Full card scan for some cards" helperText={FULL_CARD_HELP[mode]}>
+        <OptionSelect
+          value={mode}
+          options={FULL_CARD_MODES}
+          onChange={(fullCard) => update({ fullCard })}
+        />
+      </Field>
       <Field
         label="Cards that get the full card scan"
         disabled={!on}

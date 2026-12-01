@@ -143,7 +143,7 @@ export const ChangeSettings: Story = {
   },
 };
 
-/** The full-card search is off until its switch is on; then Scryfall says how
+/** The full-card search is off until a mode is chosen; then Scryfall says how
  * many cards it finds. */
 export const FullCardScan: Story = {
   beforeEach: () => {
@@ -155,12 +155,13 @@ export const FullCardScan: Story = {
     await expect(query).toBeDisabled();
     await expect(query).toHaveValue("border:borderless");
 
-    await userEvent.click(screen.getByRole("checkbox", { name: "Full card scan for some cards" }));
+    await choose("Full card scan for some cards", "When MTGPics has no art");
     await waitFor(() => expect(query).toBeEnabled());
+    await expect(screen.getByText(/from MTGPics when it has it/)).toBeVisible();
     await waitFor(() => expect(screen.getByText("4,321 cards match.")).toBeVisible());
     await expect(api.countSearch).toHaveBeenLastCalledWith(
       "border:borderless",
-      expect.objectContaining({ fullCardForMatches: true }),
+      expect.objectContaining({ fullCard: "ifNoMtgpics" }),
     );
 
     await userEvent.clear(query);
@@ -168,10 +169,27 @@ export const FullCardScan: Story = {
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith({
         ...defaultSettings,
-        fullCardForMatches: true,
+        fullCard: "ifNoMtgpics",
         fullCardQuery: "is:showcase",
       }),
     );
+  },
+};
+
+/** Always: matching cards skip MTGPics for the scan. Off again turns the search off. */
+export const FullCardScanAlways: Story = {
+  beforeEach: () => {
+    useSettings.setState({ settings: { ...defaultSettings, fullCard: "always" } });
+  },
+  play: async ({ canvas }) => {
+    await openDrawer(canvas);
+    const query = screen.getByLabelText("Cards that get the full card scan");
+    await expect(query).toBeEnabled();
+    await expect(screen.getByText(/and skip MTGPics/)).toBeVisible();
+
+    await choose("Full card scan for some cards", "Off");
+    await waitFor(() => expect(query).toBeDisabled());
+    await waitFor(() => expect(api.saveSettings).toHaveBeenLastCalledWith(defaultSettings));
   },
 };
 
@@ -179,7 +197,7 @@ export const FullCardScan: Story = {
 export const FullCardScanBadSearch: Story = {
   beforeEach: () => {
     useSettings.setState({
-      settings: { ...defaultSettings, fullCardForMatches: true, fullCardQuery: "frobnicate:yes" },
+      settings: { ...defaultSettings, fullCard: "always", fullCardQuery: "frobnicate:yes" },
     });
     mocked(api.countSearch).mockRejectedValue("All of your terms were ignored.");
   },
