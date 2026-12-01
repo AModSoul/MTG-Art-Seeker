@@ -169,6 +169,9 @@ interface RunState {
   doubts: FoundDoubt[];
   /** A page's images, while the user chooses one. They outlast a run. */
   pageImages: PageImages | null;
+  /** The tokens and emblems the run's cards make, by label, while the run asks
+   * whether to add them. */
+  tokens: string[] | null;
 }
 
 const idle: RunState = {
@@ -183,6 +186,7 @@ const idle: RunState = {
   websites: {},
   doubts: [],
   pageImages: null,
+  tokens: null,
 };
 
 export const useRun = create<RunState>()(() => idle);
@@ -190,7 +194,7 @@ export const useRun = create<RunState>()(() => idle);
 /** Applies a batch of events. Job ids count up from 1, so a job is at `id - 1`. */
 function applyEvents(events: RunEvent[]) {
   useRun.setState((state) => {
-    let { jobs, skipped, error, summary, running, folder, websites } = state;
+    let { jobs, skipped, error, summary, running, folder, websites, tokens } = state;
     let copied = false;
     for (const event of events) {
       switch (event.event) {
@@ -216,8 +220,18 @@ function applyEvents(events: RunEvent[]) {
           };
           break;
         }
+        case "added":
+          jobs = [
+            ...jobs,
+            ...event.jobs.map((job): JobView => ({ ...job, status: { state: "queued" } })),
+          ];
+          copied = true;
+          break;
         case "error":
           error = event.message;
+          break;
+        case "tokensFound":
+          tokens = event.tokens;
           break;
         case "artistWebsite":
           websites = { ...websites, [event.artist]: event.website };
@@ -225,16 +239,21 @@ function applyEvents(events: RunEvent[]) {
         case "finished":
           summary = event.summary;
           running = false;
+          // The run no longer waits for an answer.
+          tokens = null;
           break;
       }
     }
-    return { jobs, skipped, error, summary, running, folder, websites };
+    return { jobs, skipped, error, summary, running, folder, websites, tokens };
   });
 }
 
 /** How long events are gathered before the table updates, so a busy run
  * re-renders a few times a second rather than once per event. */
 const BATCH_MS = 80;
+
+/** The id of the run last started, once the Rust side gives it; `null` if it didn't start. */
+let startingRun: Promise<number | null> = Promise.resolve(null);
 
 export async function startRun(input: RunInput) {
   const { settings } = useSettings.getState();
@@ -271,6 +290,7 @@ export async function startRun(input: RunInput) {
         );
     }
   });
+  startingRun = runIdPromise.catch(() => null);
   try {
     const runId = await runIdPromise;
     useRun.setState({ runId });
@@ -289,6 +309,22 @@ function sendsWhenFinished(settings: Settings, summary: RunSummary): boolean {
 export function cancelRun() {
   const { runId } = useRun.getState();
   if (runId !== null) void api.cancelRun(runId);
+}
+
+/** Answers the run's question whether to add the tokens its cards make. With
+ * `remember`, the answer becomes the setting, so later runs don't ask. */
+export async function answerTokens(importThem: boolean, remember = false) {
+  const { tokens } = useRun.getState();
+  if (tokens === null) return;
+  useRun.setState({ tokens: null });
+  if (remember) useSettings.getState().update({ tokens: importThem ? "always" : "never" });
+  try {
+    // The run waits for an answer, so one given before its id is known waits for that.
+    const runId = useRun.getState().runId ?? (await startingRun);
+    if (runId !== null) await api.importTokens(runId, importThem);
+  } catch (error) {
+    showError("Couldn't add the tokens", error);
+  }
 }
 
 // --- Sending art to Card Anvil ------------------------------------------------

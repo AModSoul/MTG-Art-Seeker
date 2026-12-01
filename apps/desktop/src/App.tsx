@@ -6,6 +6,7 @@ import { FoundArtDialog } from "@/components/FoundArtDialog";
 import { InputPanel } from "@/components/InputPanel";
 import { PageImagesDialog } from "@/components/PageImagesDialog";
 import { RunView } from "@/components/RunView";
+import { TokensDialog } from "@/components/TokensDialog";
 import { ScrollArea } from "@mtg-art/ui/scroll-area";
 import { useSettings } from "@/store";
 
@@ -37,6 +38,7 @@ export function App() {
       )}
       <FoundArtDialog />
       <PageImagesDialog />
+      <TokensDialog />
     </Flex>
   );
 }

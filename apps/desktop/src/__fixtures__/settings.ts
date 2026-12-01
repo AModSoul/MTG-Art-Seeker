@@ -20,6 +20,7 @@ export const defaultSettings: Settings = {
   typeFolders: false,
   overwrite: true,
   autoSendToCardAnvil: false,
+  tokens: "ask",
 };
 
 /** Card Anvil, installed where its installer puts it, and no other copy chosen. */

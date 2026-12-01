@@ -2,6 +2,7 @@
 import type { Printing } from "./Printing";
 import type { ScryfallImage } from "./ScryfallImage";
 import type { SourceMode } from "./SourceMode";
+import type { TokenImport } from "./TokenImport";
 
 export type Settings = {
   /**
@@ -71,4 +72,8 @@ export type Settings = {
    * unless it was cancelled.
    */
   autoSendToCardAnvil: boolean;
+  /**
+   * What to do with the tokens and emblems a download's cards make.
+   */
+  tokens: TokenImport;
 };
