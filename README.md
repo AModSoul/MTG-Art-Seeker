@@ -11,7 +11,7 @@ by way of [Alex Taxiera's fork](https://github.com/alex-taxiera/mtg-art-download
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/results-dark.png" />
-  <img alt="The app after downloading a deck list: each card with a thumbnail of its art, where the art came from, and the artist" src="docs/screenshots/results-light.png" />
+  <img alt="The app after downloading a deck list: each card with a thumbnail of its art, its set and number, where the art came from, and the artist" src="docs/screenshots/results-light.png" />
 </picture>
 
 ## Install

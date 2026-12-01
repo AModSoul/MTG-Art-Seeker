@@ -93,9 +93,11 @@ export const Finished: Story = {
     await expect(canvas.queryByRole("row", { name: /Lightning Bolt/ })).not.toBeInTheDocument();
 
     await userEvent.click(canvas.getByRole("radio", { name: "MTGPics 1" }));
-    // A saved card is named for its file, without the extension.
-    await expect(canvas.getByText("Karn, Scion of Urza (Chase Stone) [DOM] {1}")).toBeVisible();
-    await expect(canvas.queryByText(/\.jpg$/)).not.toBeInTheDocument();
+    // A saved card is named for its face, with its set and number below; not
+    // for its file, so the artist isn't named twice.
+    await expect(canvas.getByText("Karn, Scion of Urza")).toBeVisible();
+    await expect(canvas.getByText("DOM 1")).toBeVisible();
+    await expect(canvas.queryByText(/Chase Stone\)|\.jpg$/)).not.toBeInTheDocument();
     await expect(canvas.queryByText("Not A Real Card")).not.toBeInTheDocument();
 
     await userEvent.click(canvas.getByRole("button", { name: /retry failed/i }));
@@ -558,11 +560,14 @@ export const SourcesForEachFace: Story = {
   play: async ({ canvas, canvasElement }) => {
     // Each face has its own thumbnail, on a line as tall as it.
     await expect(canvasElement.querySelectorAll("img")).toHaveLength(2);
-    // Each face's artist line names the face.
-    await expect(
-      canvas.getByText("Delver of Secrets · Matt Stewart", { selector: "p" }),
-    ).toBeVisible();
-    const back = canvas.getByText("Insectile Aberration · Matt Stewart", { selector: "p" });
+    // Each face is named in the Card column, so its artist line names only the artist.
+    await expect(canvas.getByText("Delver of Secrets", { selector: "p" })).toBeVisible();
+    await expect(canvas.getByText("Insectile Aberration", { selector: "p" })).toBeVisible();
+    const artists = canvas.getAllByText("Matt Stewart", { selector: "p" });
+    await expect(artists).toHaveLength(2);
+    await expect(canvas.queryByText(/· Matt Stewart/)).not.toBeInTheDocument();
+    const back = artists[1];
+    if (!back) throw new Error("No artist line for the back face");
     await expect(back).toBeVisible();
     // A line per face, as tall as its thumbnail.
     await expect(back.parentElement?.parentElement?.getBoundingClientRect().height).toBe(48);
@@ -661,9 +666,30 @@ export const ImageLines: Story = {
     await expect(fits(artist)).toBe(true);
     await expect(lineCount(artist)).toBe(1);
 
-    // Card takes the room Image doesn't need, so a file's name stays on one line.
-    const name = canvas.getByText("Karn, Scion of Urza (Chase Stone) [DOM] {1}");
+    // A card's name on one line, whole, and its set and number on one below.
+    const name = canvas.getByText("Lightning Bolt", { selector: "p" });
     await expect(lineCount(name)).toBe(1);
+    await expect(fits(name)).toBe(true);
+    const printing = canvas.getByText("M10 146");
+    await expect(lineCount(printing)).toBe(1);
+    await expect(fits(printing)).toBe(true);
+
+    // Image takes the room Card doesn't need: its cells reach the row's end,
+    // and its buttons are on one line, at the end of the cell.
+    const table = canvas.getByRole("table");
+    await waitFor(() => expect(table.dataset.searches).toBe("inline"));
+    const row = name.closest("tr");
+    const cell = row?.querySelector("td:last-child");
+    await expect(cell?.getBoundingClientRect().right).toBeCloseTo(
+      row?.getBoundingClientRect().right ?? 0,
+      0,
+    );
+    const website = canvas.getByRole("button", { name: /website.*, for Lightning Bolt$/ });
+    // Its cell's padding is the room kept for the scrollbar (10px).
+    await expect(website.getBoundingClientRect().right).toBeCloseTo(
+      (cell?.getBoundingClientRect().right ?? 0) - 10,
+      0,
+    );
   },
 };
 
@@ -731,15 +757,29 @@ export const WideSourceLabel: Story = {
 /** A card with the longest name there is, as a list names it. */
 const LONG_LABEL = "Avacyn's Collar, the Symbol of Her Church (SLD) 1234";
 
-/** The file its art is saved as, which the Card column names it by. */
-const LONG_FILE_NAME =
-  "Avacyn's Collar, the Symbol of Her Church (Christopher Moeller) [SLD] {1234}";
+/** Its face's name, longer than the Card column shows whole. */
+const LONG_FACE = "Avacyn's Collar, the Symbol of Her Church";
 
 /** Its saved art: a long card name by a short artist credit. */
 const longFaceFile = {
   ...boltFile,
-  path: boltFile.path.replace(/[^/]+$/, `${LONG_FILE_NAME}.jpg`),
-  face: "Avacyn's Collar, the Symbol of Her Church",
+  path: boltFile.path.replace(/[^/]+$/, `${LONG_FACE} (Christopher Moeller) [SLD] {1234}.jpg`),
+  face: LONG_FACE,
+  set: "SLD",
+  number: "1234",
+};
+
+/** The longest name the Card column shows whole. */
+const CAP_FACE = "Okina, Temple to the Grandfathers";
+
+/** Its saved art. */
+const capFaceFile = {
+  ...boltFile,
+  path: boltFile.path.replace(/[^/]+$/, `${CAP_FACE} (Toshiaki Takayama) [CHK] {280}.jpg`),
+  face: CAP_FACE,
+  set: "CHK",
+  number: "280",
+  artist: "Toshiaki Takayama",
 };
 
 /** A short card name by an artist credit as long. */
@@ -758,19 +798,29 @@ function longNameJobs(): JobView[] {
       status: { state: "done", files: [longFaceFile], missing: [] },
     },
     { ...delverJob, status: { state: "done", files: [longArtistFile], missing: [] } },
+    {
+      ...karnJob,
+      id: 3,
+      label: "Okina, Temple to the Grandfathers (CHK) 280",
+      status: { state: "done", files: [capFaceFile], missing: [] },
+    },
   ];
 }
 
-/** Whether the long card's name shows whole, on two lines. */
-function longNameWhole(canvas: { getByText: typeof screen.getByText }): boolean {
-  const label = canvas.getByText(LONG_FILE_NAME);
-  return label.scrollHeight <= label.clientHeight && lineCount(label) === 2;
+/** Whether the Card column shows Okina's name whole, and cuts the longest name
+ * short, each on one line beside its row's buttons. */
+function namesCapped(canvas: { getByText: typeof screen.getByText }): boolean {
+  const cap = canvas.getByText(CAP_FACE, { selector: "p" });
+  const long = canvas.getByText(LONG_FACE, { selector: "p" });
+  return lineCount(cap) === 1 && fits(cap) && lineCount(long) === 1 && !fits(long);
 }
 
 /** The longest card name there is, and an artist credit as long, in a panel
- * only just wide enough for them: the name shows whole on two lines beside its
- * row's buttons, the source buttons whole, and the table fits the panel, never
- * scrolling sideways. The buttons that look for a larger copy fold into a menu. */
+ * only just wide enough for them: the Card column is as wide as Okina's name
+ * needs, so it shows whole and the longer one is cut short, each on one line
+ * beside its row's buttons; the source buttons are whole, and the table fits
+ * the panel, never scrolling sideways. The buttons that look for a larger copy
+ * fold into a menu. */
 export const LongNames: Story = {
   decorators: [
     (Story) => (
@@ -783,8 +833,9 @@ export const LongNames: Story = {
     useRun.setState({ runId: 1, jobs: longNameJobs() });
   },
   play: async ({ canvas }) => {
-    await waitFor(() => expect(longNameWhole(canvas)).toBe(true));
+    await waitFor(() => expect(namesCapped(canvas)).toBe(true));
     await waitFor(() => expect(sourceButtonsWhole(canvas)).toBe(true));
+    await expect(canvas.getByText("SLD 1234")).toBeVisible();
 
     // The panel asks for no more room than it has, and the table fits it.
     await expect(useLayout.getState().runPanelMin).toBeLessThanOrEqual(760);
@@ -806,7 +857,8 @@ export const LongNames: Story = {
 };
 
 /** The same names in a panel too narrow for them: neither column gives way, so
- * nothing is cut short. The panel asks for the room it needs, which `App` keeps
+ * only the name longer than Okina's is cut short, as in a wide panel, and the
+ * source buttons are whole. The panel asks for the room it needs, which `App` keeps
  * the window at least as wide as; until it is, the table scrolls sideways inside
  * its panel, and nothing spills out of the panel. */
 export const NarrowPanel: Story = {
@@ -821,7 +873,7 @@ export const NarrowPanel: Story = {
     useRun.setState({ runId: 1, jobs: longNameJobs() });
   },
   play: async ({ canvas }) => {
-    await waitFor(() => expect(longNameWhole(canvas)).toBe(true));
+    await waitFor(() => expect(namesCapped(canvas)).toBe(true));
     await waitFor(() => expect(sourceButtonsWhole(canvas)).toBe(true));
     await expect(useLayout.getState().runPanelMin).toBeGreaterThan(500);
 

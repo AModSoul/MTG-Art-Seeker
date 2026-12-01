@@ -343,9 +343,9 @@ export async function answerTokens(importThem: boolean, remember = false) {
 // --- Layout ---------------------------------------------------------------------
 
 interface LayoutState {
-  /** How narrow the run panel can be, in pixels, with every card's name whole on two lines
-   * and every source button whole: `RunView` measures it, and `App` keeps the panel, and
-   * the window, at least that wide. 0 while there's no table. */
+  /** How narrow the run panel can be, in pixels, with the Card column as wide as its names
+   * need (up to its cap) and every source button whole: `RunView` measures it, and `App`
+   * keeps the panel, and the window, at least that wide. 0 while there's no table. */
   runPanelMin: number;
 }
 
