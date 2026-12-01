@@ -18,11 +18,11 @@ pub struct Settings {
     pub naming: String,
     pub sources: SourceMode,
     pub scryfall_image: ScryfallImage,
-    /// Save Scryfall's full card scan, not art, for the cards
-    /// [`Self::full_card_query`] matches, skipping MTGPics for them.
-    pub full_card_for_matches: bool,
+    /// When the cards [`Self::full_card_query`] matches get Scryfall's full
+    /// card scan rather than art.
+    pub full_card: FullCardMode,
     /// A Scryfall search, such as `border:borderless`. Blank turns
-    /// [`Self::full_card_for_matches`] off.
+    /// [`Self::full_card`] off.
     pub full_card_query: String,
     /// Which printing a line with only a name gets.
     pub printing: Printing,
@@ -66,6 +66,20 @@ pub enum TokenImport {
     Never,
 }
 
+/// When a card [`Settings::full_card_query`] matches gets Scryfall's full card
+/// scan rather than art.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum FullCardMode {
+    /// Never: every card gets its art.
+    Off,
+    /// Always, skipping MTGPics.
+    Always,
+    /// For each face MTGPics has no art of, in place of Scryfall's art crop.
+    IfNoMtgpics,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -100,7 +114,7 @@ impl Default for Settings {
             naming: "NAME (ARTIST) [SET] {NUMBER}".into(),
             sources: SourceMode::MtgpicsThenScryfall,
             scryfall_image: ScryfallImage::ArtCrop,
-            full_card_for_matches: false,
+            full_card: FullCardMode::Off,
             full_card_query: "border:borderless".into(),
             printing: Printing::Newest,
             download_all: false,
@@ -174,7 +188,7 @@ mod tests {
             sources: SourceMode::ScryfallOnly,
             card_anvil_path: Some(r"C:\Card Anvil\Card-Anvil.exe".into()),
             auto_send_to_card_anvil: true,
-            full_card_for_matches: true,
+            full_card: FullCardMode::IfNoMtgpics,
             full_card_query: "is:showcase".into(),
             tokens: TokenImport::Always,
             ..Settings::default()
@@ -189,7 +203,7 @@ mod tests {
         assert_eq!(loaded.naming, Settings::default().naming);
         assert_eq!(loaded.card_anvil_path, None);
         assert!(!loaded.auto_send_to_card_anvil);
-        assert!(!loaded.full_card_for_matches);
+        assert_eq!(loaded.full_card, FullCardMode::Off);
         assert_eq!(loaded.full_card_query, "border:borderless");
         assert_eq!(loaded.tokens, TokenImport::Ask);
     }

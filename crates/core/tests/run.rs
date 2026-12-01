@@ -16,7 +16,7 @@ use mtg_art_core::{
     mtgpics::Artists,
     scryfall::{search, SearchOptions, Unique},
     secret_lair::{self, ListMeta, ListedDrop, SecretLairList},
-    settings::{Settings, SourceMode, TokenImport},
+    settings::{FullCardMode, Settings, SourceMode, TokenImport},
 };
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
@@ -2316,9 +2316,9 @@ fn final_statuses(events: &[RunEvent]) -> Vec<(u32, JobStatus)> {
     finals
 }
 
-fn full_card_settings(out: &Path, query: &str) -> Settings {
+fn full_card_settings(out: &Path, mode: FullCardMode, query: &str) -> Settings {
     Settings {
-        full_card_for_matches: true,
+        full_card: mode,
         full_card_query: query.into(),
         ..settings(out)
     }
@@ -2380,7 +2380,7 @@ async fn saves_the_full_card_of_cards_the_query_matches() {
             text: "Karn, Scion of Urza (DOM) 1\nAgadeem's Awakening (ZNR) 90\n".into(),
             folder: None,
         },
-        &full_card_settings(out.path(), "border:borderless"),
+        &full_card_settings(out.path(), FullCardMode::Always, "border:borderless"),
         Local::default(),
     )
     .await;
@@ -2401,6 +2401,76 @@ async fn saves_the_full_card_of_cards_the_query_matches() {
     };
     assert_eq!(files[0].source, ArtSource::Mtgpics);
     assert!(files.iter().all(|file| !file.whole_card));
+}
+
+#[tokio::test]
+async fn saves_the_full_card_only_for_faces_mtgpics_has_no_art_of() {
+    let servers = Servers::start().await;
+    let out = tempfile::tempdir().unwrap();
+    Mock::given(method("POST"))
+        .and(path("/cards/collection"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [servers.card("Agadeem")], "not_found": [],
+        })))
+        .mount(&servers.scryfall)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/cards/search"))
+        .and(query_param("q", r#"(border:borderless) (set:znr cn:"90")"#))
+        .respond_with(search_page(vec![servers.card("Agadeem")]))
+        .expect(1)
+        .mount(&servers.scryfall)
+        .await;
+    // MTGPics has the front's art, but the back's image is gone.
+    servers.mtgpics_page("znr090", fixture("card_znr090.html")).await;
+    Servers::image(&servers.mtgpics, "/pics/art/znr/090.jpg", JPEG).await;
+    Mock::given(method("GET"))
+        .and(path_regex("^/png/"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(PNG.to_vec(), "image/png"))
+        .mount(&servers.cdn)
+        .await;
+    // Scryfall's art crop isn't wanted.
+    Mock::given(method("GET"))
+        .and(path_regex("^/art_crop/"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(JPEG.to_vec(), "image/jpeg"))
+        .expect(0)
+        .mount(&servers.cdn)
+        .await;
+
+    let events = run_events(
+        &servers.http(),
+        RunInput::List {
+            text: "Agadeem's Awakening (ZNR) 90\n".into(),
+            folder: None,
+        },
+        &full_card_settings(out.path(), FullCardMode::IfNoMtgpics, "border:borderless"),
+        Local::default(),
+    )
+    .await;
+    let finals = final_statuses(&events);
+    let JobStatus::Done { files, missing } = &finals[0].1 else {
+        panic!("{:?}", finals[0])
+    };
+    assert!(missing.is_empty());
+    let saved: Vec<_> = files
+        .iter()
+        .map(|file| (file.source, file.whole_card, relative(&file.path, out.path())))
+        .collect();
+    assert_eq!(
+        saved,
+        [
+            (
+                ArtSource::Mtgpics,
+                false,
+                "mtgpics/MDFC Front/Agadeem's Awakening [ZNR] {90}.jpg".to_owned()
+            ),
+            (
+                ArtSource::Scryfall,
+                true,
+                "scryfall/MDFC Back/Agadeem, the Undercrypt [ZNR] {90}.png".to_owned()
+            ),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -2446,7 +2516,7 @@ async fn asks_about_a_card_a_misspelt_line_found_on_its_own() {
             text: "Karn Scion of Urza (DOM)\n".into(),
             folder: None,
         },
-        &full_card_settings(out.path(), "is:showcase"),
+        &full_card_settings(out.path(), FullCardMode::Always, "is:showcase"),
         Local::default(),
     )
     .await;
@@ -2486,7 +2556,7 @@ async fn fails_each_card_once_scryfall_rejects_the_full_card_query() {
             text: "Karn, Scion of Urza (DOM) 1\nAgadeem's Awakening (ZNR) 90\n".into(),
             folder: None,
         },
-        &full_card_settings(out.path(), "frobnicate:yes"),
+        &full_card_settings(out.path(), FullCardMode::Always, "frobnicate:yes"),
         Local::default(),
     )
     .await;

@@ -205,7 +205,7 @@ pub struct SavedFile {
     /// Whether this is an image of the whole card, frame and all: one the
     /// user saved though the check said so ([`crate::manual::Doubt::CardScan`]),
     /// or Scryfall's full card scan of a card [`Settings::full_card_query`]
-    /// matches. Left out when it isn't.
+    /// matches, saved as [`Settings::full_card`] says. Left out when it isn't.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub whole_card: bool,
     /// The address the image was downloaded from, when it can be downloaded
@@ -784,7 +784,8 @@ async fn download(id: u32, cards: Vec<Card>, context: &Context<'_>) -> JobStatus
     let emit = |status| (context.emit)(RunEvent::Job { id, status });
 
     // Each card with the settings it's saved with: the full card scan's, for
-    // a card the full-card query matches.
+    // a card the full-card query matches. Those skip MTGPics, or only stand
+    // in for Scryfall's art where MTGPics has none.
     let mut planned = Vec::with_capacity(cards.len());
     for card in cards {
         let full = match &context.full_cards {
@@ -811,10 +812,25 @@ async fn download(id: u32, cards: Vec<Card>, context: &Context<'_>) -> JobStatus
     let mut files = Vec::new();
     let mut missing = Vec::new();
     let mut errors = Vec::new();
+    let skips_mtgpics = context.full_cards.as_ref().is_some_and(FullCards::skips_mtgpics);
     for (card, full) in &planned {
         match full {
-            Some(full) => save_full_card(card, full, context, &mut files, &mut missing, &mut errors).await,
-            None => download_card(card, context, &mut files, &mut missing, &mut errors).await,
+            Some(full) if skips_mtgpics => {
+                save_full_card(card, full, context, &mut files, &mut missing, &mut errors).await;
+            }
+            Some(full) => download_card(card, full, true, context, &mut files, &mut missing, &mut errors).await,
+            None => {
+                download_card(
+                    card,
+                    context.settings,
+                    false,
+                    context,
+                    &mut files,
+                    &mut missing,
+                    &mut errors,
+                )
+                .await
+            }
         }
     }
     if files.is_empty() {
@@ -880,14 +896,22 @@ async fn resolve(line: &CardLine, context: &Context<'_>) -> Result<Vec<Card>> {
     Ok(cards)
 }
 
+/// Saves the art of each of `card`'s faces, planned with `settings`: the run's,
+/// or those of [`FullCards`] for a card it matches. With `full_scan`, what
+/// Scryfall gives is its full card scan, and is marked as the whole card.
 async fn download_card(
     card: &Card,
+    settings: &Settings,
+    full_scan: bool,
     context: &Context<'_>,
     files: &mut Vec<SavedFile>,
     missing: &mut Vec<String>,
     errors: &mut Vec<String>,
 ) {
-    let settings = context.settings;
+    let scryfall_file = |file: SavedFile| SavedFile {
+        whole_card: full_scan,
+        ..file
+    };
     let faces = plan_faces(card, settings);
     let use_mtgpics = settings.sources != SourceMode::ScryfallOnly;
     let history = context.history.filter(|_| use_mtgpics);
@@ -949,7 +973,7 @@ async fn download_card(
             match &face.scryfall_url {
                 Some(url) => match save(card, face, ArtSource::Scryfall, url, context).await {
                     Ok(Some(file)) => {
-                        files.push(file);
+                        files.push(scryfall_file(file));
                         continue;
                     }
                     Ok(None) => errors.push("Scryfall's image is missing".into()),
@@ -1015,7 +1039,7 @@ async fn download_card(
             let whole = whole_card(card, settings);
             match &whole.scryfall_url {
                 Some(url) => match save(card, &whole, ArtSource::Scryfall, url, context).await {
-                    Ok(Some(file)) => files.push(file),
+                    Ok(Some(file)) => files.push(scryfall_file(file)),
                     Ok(None) => {
                         errors.push("Scryfall's image is missing".into());
                         missing.push(whole.name);

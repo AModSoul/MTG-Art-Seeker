@@ -7,7 +7,7 @@ export const defaultSettings: Settings = {
   naming: "NAME (ARTIST) [SET] {NUMBER}",
   sources: "mtgpicsThenScryfall",
   scryfallImage: "artCrop",
-  fullCardForMatches: false,
+  fullCard: "off",
   fullCardQuery: "border:borderless",
   printing: "newest",
   downloadAll: false,

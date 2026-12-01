@@ -39,7 +39,7 @@ export type SavedFile = {
    * Whether this is an image of the whole card, frame and all: one the
    * user saved though the check said so ([`crate::manual::Doubt::CardScan`]),
    * or Scryfall's full card scan of a card [`Settings::full_card_query`]
-   * matches. Left out when it isn't.
+   * matches, saved as [`Settings::full_card`] says. Left out when it isn't.
    */
   wholeCard?: boolean;
   /**
