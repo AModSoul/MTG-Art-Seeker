@@ -49,7 +49,8 @@ many first.
 
 **Decks.** Every preconstructed deck [MTGJSON](https://mtgjson.com) lists — Commander decks, Secret
 Lair drops, theme decks, Jumpstart packs and the rest — newest first, with a picture of its box
-where TCGplayer has one. Search them in Scryfall's words: `set:eoc`, `type:commander`,
+where TCGplayer or CardTrader has one, and of a Secret Lair drop's cards from Wizards' Secret
+Lair store. Search them in Scryfall's words: `set:eoc`, `type:commander`,
 `name:abzan`, `year>=2024`, `date<2020-06`, bare words for the deck's or its set's name, and `-`
 before any of them to leave out what it matches. Downloading a deck saves the exact printings in
 the box, its commander first.

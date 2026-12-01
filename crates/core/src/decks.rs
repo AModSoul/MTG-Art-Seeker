@@ -4,7 +4,10 @@
 //!
 //! The catalog is built from two of MTGJSON's files: `DeckList`, which names
 //! each deck and its file, and `SetList`, for its set's name and the sealed
-//! product it's sold as, whose TCGplayer id gives a picture of its box. It's
+//! product it's sold as, whose TCGplayer id gives a picture of its box, or
+//! whose CardTrader id does where TCGplayer has none. A Secret Lair drop is
+//! shown by its product shot at Secret Lair's store instead: its cards, where
+//! its box is plain (see [`crate::secret_lair`]). It's
 //! kept on disk and built again once a day. A deck's cards are read from its
 //! own file when it's downloaded: each names its printing by set and
 //! collector number, so a run asks for exactly the cards in the box.
@@ -27,14 +30,20 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 use ts_rs::TS;
 
-use crate::{http::Http, list::CardLine, text::fold, Error, Result, APP_ID};
+use crate::{
+    http::Http,
+    list::CardLine,
+    secret_lair::{self, SecretLairList},
+    text::fold,
+    Error, Result, APP_ID,
+};
 
 /// How long a catalog is used before it's built again. MTGJSON publishes
 /// daily, and precons come out a few times a month.
 const CATALOG_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Bumped when what's kept in `catalog.json` changes, so an old one is built again.
-const CATALOG_VERSION: u32 = 1;
+const CATALOG_VERSION: u32 = 3;
 
 /// How many box pictures are downloaded at once.
 const IMAGE_DOWNLOADS: usize = 4;
@@ -88,8 +97,40 @@ struct Deck {
     set_name: String,
     deck_type: String,
     release_date: Option<String>,
-    /// TCGplayer's id for the product the deck is sold as.
-    box_id: Option<String>,
+    /// Where pictures of the product the deck is sold as are had, best first.
+    box_sources: Vec<BoxSource>,
+}
+
+/// A shop's id for the product a deck is sold as, which gives a picture of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "shop")]
+enum BoxSource {
+    /// A drop's product shot at Secret Lair's store: its cards, which tell drops apart
+    /// where their plain boxes don't. Where the store's list says it is, or where the
+    /// drop's page there names when the list doesn't have it.
+    SecretLair { id: String, image: Option<String> },
+    /// TCGplayer's picture of the box, at an address built from the id.
+    Tcgplayer { id: String },
+    /// The picture of the box CardTrader's page for the product names.
+    Cardtrader { id: String },
+}
+
+impl BoxSource {
+    /// The name its picture is kept under. TCGplayer's keep the names they've always had; the
+    /// others say whose they are, so two shops' ids can't meet.
+    fn key(&self) -> String {
+        match self {
+            Self::SecretLair { id, .. } => format!("secretlair-{id}"),
+            Self::Tcgplayer { id } => id.clone(),
+            Self::Cardtrader { id } => format!("cardtrader-{id}"),
+        }
+    }
+
+    /// Whether its picture is a box on a backdrop, to cut away. Secret Lair's product shots
+    /// fill their picture, and are kept whole.
+    fn is_box_photo(&self) -> bool {
+        !matches!(self, Self::SecretLair { .. })
+    }
 }
 
 impl Deck {
@@ -101,7 +142,7 @@ impl Deck {
             set_name: self.set_name.clone(),
             deck_type: self.deck_type.clone(),
             release_date: self.release_date.clone(),
-            has_box: self.box_id.is_some(),
+            has_box: !self.box_sources.is_empty(),
         }
     }
 }
@@ -210,18 +251,36 @@ impl Decks {
         Ok(self.catalog(http).await?.search(&filter, limit))
     }
 
-    /// A picture of the deck's box with its background cut away, downloaded
-    /// the first time it's asked for; `None` when there's none to be had.
+    /// A picture of the deck's product, downloaded the first time it's asked
+    /// for: a Secret Lair drop's product shot, whole, or its box with the
+    /// background cut away. Each of its sources is tried in turn, best first;
+    /// `None` when none of them has one.
     pub async fn box_image(&self, http: &Http, file_name: &str) -> Result<Option<PathBuf>> {
         let catalog = self.catalog(http).await?;
-        let Some(id) = catalog.deck(file_name).and_then(|deck| deck.box_id.clone()) else {
+        let Some(deck) = catalog.deck(file_name) else {
             return Ok(None);
         };
-        let path = self.images_dir().join(format!("{id}.png"));
+        let mut failure = None;
+        for source in &deck.box_sources {
+            match self.source_image(http, source).await {
+                Ok(Some(path)) => return Ok(Some(path)),
+                Ok(None) => {}
+                // The next source may have one still; said only if none does.
+                Err(error) => failure = failure.or(Some(error)),
+            }
+        }
+        failure.map_or(Ok(None), Err)
+    }
+
+    /// `source`'s picture, kept or downloaded; `None` if it has none, or it couldn't be had
+    /// earlier this session.
+    async fn source_image(&self, http: &Http, source: &BoxSource) -> Result<Option<PathBuf>> {
+        let key = source.key();
+        let path = self.images_dir().join(format!("{key}.png"));
         if path.exists() {
             return Ok(Some(path));
         }
-        if lock(&self.failed).contains(&id) {
+        if lock(&self.failed).contains(&key) {
             return Ok(None);
         }
         let _turn = self
@@ -233,23 +292,23 @@ impl Decks {
         if path.exists() {
             return Ok(Some(path));
         }
-        match self.download_box(http, &id, &path).await {
+        match self.download_box(http, source, &key, &path).await {
             Ok(true) => Ok(Some(path)),
             Ok(false) => {
-                lock(&self.failed).insert(id);
+                lock(&self.failed).insert(key);
                 Ok(None)
             }
             Err(error) => {
-                lock(&self.failed).insert(id);
+                lock(&self.failed).insert(key);
                 Err(error)
             }
         }
     }
 
-    /// Saves TCGplayer's picture of product `id` to `path`; `false` if TCGplayer has none.
-    async fn download_box(&self, http: &Http, id: &str, path: &Path) -> Result<bool> {
-        let url = format!("{}/product/{id}_in_1000x1000.jpg", http.endpoints().box_images);
-        let Some(bytes) = http.get_bytes(&url).await? else {
+    /// Saves `source`'s picture to `path`, which is named for `key`, its backdrop cut away if
+    /// it's a box's photo; `false` if it has none.
+    async fn download_box(&self, http: &Http, source: &BoxSource, key: &str, path: &Path) -> Result<bool> {
+        let Some((url, bytes)) = picture_bytes(http, source).await? else {
             return Ok(false);
         };
         let image = image::load_from_memory(&bytes).map_err(|e| Error::Invalid {
@@ -259,20 +318,26 @@ impl Decks {
         let dir = self.images_dir();
         tokio::fs::create_dir_all(&dir).await?;
         let partial = dir.join(format!(
-            "{id}.{}.{}.tmp",
+            "{key}.{}.{}.tmp",
             std::process::id(),
             self.temp_ids.fetch_add(1, Ordering::Relaxed)
         ));
         let (to, done) = (partial.clone(), path.to_owned());
+        let is_box_photo = source.is_box_photo();
         let saved = tokio::task::spawn_blocking(move || -> Result<()> {
-            let cut = cut_out_box(&image);
-            let cut = if cut.width() > BOX_WIDTH {
-                let height = (u64::from(cut.height()) * u64::from(BOX_WIDTH) / u64::from(cut.width())) as u32;
-                imageops::resize(&cut, BOX_WIDTH, height.max(1), imageops::FilterType::Lanczos3)
+            let picture = if is_box_photo {
+                cut_out_box(&image)
             } else {
-                cut
+                image.to_rgba8()
             };
-            cut.save_with_format(&to, image::ImageFormat::Png)
+            let picture = if picture.width() > BOX_WIDTH {
+                let height = (u64::from(picture.height()) * u64::from(BOX_WIDTH) / u64::from(picture.width())) as u32;
+                imageops::resize(&picture, BOX_WIDTH, height.max(1), imageops::FilterType::Lanczos3)
+            } else {
+                picture
+            };
+            picture
+                .save_with_format(&to, image::ImageFormat::Png)
                 .map_err(|e| Error::Other(e.to_string()))?;
             std::fs::rename(&to, &done)?;
             Ok(())
@@ -328,20 +393,18 @@ impl Decks {
     }
 
     async fn build(&self, http: &Http) -> Result<Catalog> {
-        let base = &http.endpoints().mtgjson;
-        let fetch = |name: &'static str| async move {
-            let url = format!("{base}/{name}.json.gz");
-            http.get_bytes(&url).await?.ok_or_else(|| Error::Invalid {
-                url,
-                reason: "MTGJSON's file is missing".into(),
-            })
-        };
-        let set_list = fetch("SetList").await?;
-        let deck_list = fetch("DeckList").await?;
+        let set_list = mtgjson_file(http, "SetList").await?;
+        let deck_list = mtgjson_file(http, "DeckList").await?;
+        // Without it, drops' pictures are found from their pages instead.
+        let drops = http
+            .get_json::<SecretLairList>(&http.endpoints().secret_lair_list)
+            .await
+            .ok()
+            .flatten();
         let decks = tokio::task::spawn_blocking(move || -> Result<Vec<Deck>> {
             let set_list: MtgjsonFile<Vec<SetEntry>> = serde_json::from_slice(&gunzip(&set_list)?)?;
             let deck_list: MtgjsonFile<Vec<ListedDeck>> = serde_json::from_slice(&gunzip(&deck_list)?)?;
-            Ok(catalog_decks(set_list.data, deck_list.data))
+            Ok(catalog_decks(set_list.data, deck_list.data, drops.as_ref()))
         })
         .await
         .map_err(|e| Error::Other(e.to_string()))??;
@@ -364,7 +427,62 @@ impl Decks {
     }
 }
 
-fn gunzip(bytes: &[u8]) -> Result<Vec<u8>> {
+/// One of MTGJSON's files, gzipped.
+pub(crate) async fn mtgjson_file(http: &Http, name: &str) -> Result<Vec<u8>> {
+    let url = format!("{}/{name}.json.gz", http.endpoints().mtgjson);
+    http.get_bytes(&url).await?.ok_or_else(|| Error::Invalid {
+        url,
+        reason: "MTGJSON's file is missing".into(),
+    })
+}
+
+/// `source`'s picture, and where it was had from; `None` if it has none.
+async fn picture_bytes(http: &Http, source: &BoxSource) -> Result<Option<(String, Vec<u8>)>> {
+    if let BoxSource::SecretLair {
+        image: Some(listed), ..
+    } = source
+    {
+        if secret_lair::is_store_picture(listed, &http.endpoints().secret_lair_images) {
+            if let Some(bytes) = http.get_bytes(listed).await? {
+                return Ok(Some((listed.clone(), bytes)));
+            }
+        }
+        // Not where the list says: the drop's page says where it is now.
+    }
+    let Some(url) = box_picture(http, source).await? else {
+        return Ok(None);
+    };
+    Ok(http.get_bytes(&url).await?.map(|bytes| (url, bytes)))
+}
+
+/// Where `source`'s picture is, by reading its page where it has one; `None` if it has none.
+async fn box_picture(http: &Http, source: &BoxSource) -> Result<Option<String>> {
+    let endpoints = http.endpoints();
+    match source {
+        BoxSource::SecretLair { id, .. } => secret_lair::read_page(http, id).await,
+        BoxSource::Tcgplayer { id } => Ok(Some(format!("{}/product/{id}_in_1000x1000.jpg", endpoints.box_images))),
+        BoxSource::Cardtrader { id } => {
+            // Its English page: one with no language in its address is redirected to one.
+            let page = format!("{}/en-US/cards/{id}", endpoints.cardtrader);
+            let Some(html) = http.get_text(&page).await? else {
+                return Ok(None);
+            };
+            Ok(cardtrader_picture(&html, &page, id))
+        }
+    }
+}
+
+/// The picture CardTrader's page for product `id` shows when it's shared, if it's the
+/// product's own: a file in that product's folder of pictures, on the page's own site.
+fn cardtrader_picture(html: &str, page: &str, id: &str) -> Option<String> {
+    let page = Url::parse(page).ok()?;
+    let picture = page.join(&secret_lair::og_image(html)?).ok()?;
+    let folder = format!("/uploads/blueprints/image/{id}/");
+    let file = picture.path().strip_prefix(&folder)?;
+    (picture.origin() == page.origin() && !file.is_empty() && !file.contains('/')).then(|| picture.into())
+}
+
+pub(crate) fn gunzip(bytes: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     GzDecoder::new(bytes).read_to_end(&mut out)?;
     Ok(out)
@@ -384,8 +502,15 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 // --- MTGJSON's files, as much of them as is read -----------------------------
 
 #[derive(Deserialize)]
-struct MtgjsonFile<T> {
-    data: T,
+pub(crate) struct MtgjsonFile<T> {
+    #[serde(default)]
+    pub(crate) meta: Option<MtgjsonMeta>,
+    pub(crate) data: T,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct MtgjsonMeta {
+    pub(crate) version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -419,34 +544,41 @@ struct SealedProduct {
 #[serde(rename_all = "camelCase")]
 struct SealedIdentifiers {
     tcgplayer_product_id: Option<String>,
+    cardtrader_id: Option<String>,
+}
+
+/// An id that's a number; anything else isn't one to build a URL from.
+fn number(id: Option<String>) -> Option<String> {
+    id.filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ListedDeck {
+pub(crate) struct ListedDeck {
     code: String,
-    file_name: String,
+    pub(crate) file_name: String,
     name: String,
     release_date: Option<String>,
     #[serde(rename = "type")]
     deck_type: String,
+    /// Where MTGJSON had the deck's cards from: for most Secret Lair drops, its page at the store.
+    #[serde(default)]
+    pub(crate) source: Option<String>,
 }
 
-/// Each deck in `DeckList`, with its set's name and its box from `SetList`.
-fn catalog_decks(sets: Vec<SetEntry>, listed: Vec<ListedDeck>) -> Vec<Deck> {
+/// Each deck in `DeckList`, with its set's name and its box from `SetList`, and a
+/// drop's product shot from Secret Lair's list of them, `drops`, where it has it.
+fn catalog_decks(sets: Vec<SetEntry>, listed: Vec<ListedDeck>, drops: Option<&SecretLairList>) -> Vec<Deck> {
     let mut set_names = HashMap::new();
     let mut products = HashMap::new();
     let mut boxes: HashMap<(String, String), Vec<String>> = HashMap::new();
     for set in sets {
         for product in set.sealed_product {
-            // An id is a number; anything else isn't one to build a URL from.
-            if let Some(id) = product
-                .identifiers
-                .tcgplayer_product_id
-                .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-            {
-                products.insert(product.uuid, id);
-            }
+            let ids = SealedIdentifiers {
+                tcgplayer_product_id: number(product.identifiers.tcgplayer_product_id),
+                cardtrader_id: number(product.identifiers.cardtrader_id),
+            };
+            products.insert(product.uuid, ids);
         }
         for deck in set.decks {
             boxes.insert(
@@ -459,11 +591,34 @@ fn catalog_decks(sets: Vec<SetEntry>, listed: Vec<ListedDeck>) -> Vec<Deck> {
     listed
         .into_iter()
         .map(|deck| {
+            let listed = drops.and_then(|drops| drops.data.get(&deck.file_name));
+            let secret_lair = deck.source.as_deref().and_then(secret_lair::drop_id).and_then(|id| {
+                match listed.filter(|listed| listed.secret_lair_id == id) {
+                    // Its page named no picture when it was last read.
+                    Some(listed) if listed.image.is_none() => None,
+                    listed => Some(BoxSource::SecretLair {
+                        id,
+                        image: listed.and_then(|listed| listed.image.clone()),
+                    }),
+                }
+            });
             let key = (deck.code, deck.name);
-            let box_id = boxes
+            let ids: Vec<&SealedIdentifiers> = boxes
                 .get(&key)
-                .and_then(|uuids| uuids.iter().find_map(|uuid| products.get(uuid)))
-                .cloned();
+                .map(|uuids| uuids.iter().filter_map(|uuid| products.get(uuid)).collect())
+                .unwrap_or_default();
+            // A drop's product shot first, then TCGplayer's box, then CardTrader's.
+            let box_sources = secret_lair
+                .into_iter()
+                .chain(
+                    ids.iter()
+                        .find_map(|ids| ids.tcgplayer_product_id.clone().map(|id| BoxSource::Tcgplayer { id })),
+                )
+                .chain(
+                    ids.iter()
+                        .find_map(|ids| ids.cardtrader_id.clone().map(|id| BoxSource::Cardtrader { id })),
+                )
+                .collect();
             let (code, name) = key;
             Deck {
                 file_name: deck.file_name,
@@ -472,7 +627,7 @@ fn catalog_decks(sets: Vec<SetEntry>, listed: Vec<ListedDeck>) -> Vec<Deck> {
                 name,
                 deck_type: deck.deck_type,
                 release_date: deck.release_date.filter(|date| !date.is_empty()),
-                box_id,
+                box_sources,
             }
         })
         .collect()
@@ -892,7 +1047,7 @@ mod tests {
     fn catalog() -> Catalog {
         let sets: MtgjsonFile<Vec<SetEntry>> = serde_json::from_str(&fixture("mtgjson_set_list.json")).unwrap();
         let listed: MtgjsonFile<Vec<ListedDeck>> = serde_json::from_str(&fixture("mtgjson_deck_list.json")).unwrap();
-        Catalog::new(now(), catalog_decks(sets.data, listed.data))
+        Catalog::new(now(), catalog_decks(sets.data, listed.data, None))
     }
 
     fn names(catalog: &Catalog, query: &str) -> Vec<String> {
@@ -921,10 +1076,107 @@ mod tests {
                 has_box: true,
             }
         );
-        assert_eq!(abzan.box_id.as_deref(), Some("619664"));
+        assert_eq!(
+            abzan.box_sources,
+            [
+                BoxSource::Tcgplayer { id: "619664".into() },
+                BoxSource::Cardtrader { id: "322531".into() }
+            ]
+        );
+        // A deck TCGplayer has no id for has CardTrader's picture.
+        let hobbit = catalog.deck("BlackDeck_HOB").unwrap();
+        assert_eq!(hobbit.box_sources, [BoxSource::Cardtrader { id: "405094".into() }]);
+        assert!(hobbit.summary().has_box);
+        // A Secret Lair drop has the store's product shot first.
+        let pixel = catalog.deck("PixelPerfect_SLD").unwrap();
+        assert_eq!(
+            pixel.box_sources,
+            [
+                BoxSource::SecretLair {
+                    id: "1018598".into(),
+                    image: None
+                },
+                BoxSource::Tcgplayer { id: "586952".into() },
+                BoxSource::Cardtrader { id: "312794".into() },
+            ]
+        );
+        // And one no shop has an id for has it still.
+        let polygons = catalog.deck("RiseOfThePolygons_SLD").unwrap();
+        assert_eq!(
+            polygons.box_sources,
+            [BoxSource::SecretLair {
+                id: "1256026".into(),
+                image: None
+            }]
+        );
+        assert!(polygons.summary().has_box);
         // Newest first.
         let first = &catalog.decks[0];
-        assert_eq!(first.code, "EOC");
+        assert_eq!(first.name, "Rise of the Polygons");
+    }
+
+    #[test]
+    fn takes_drops_pictures_from_secret_lairs_list() {
+        let sets: MtgjsonFile<Vec<SetEntry>> = serde_json::from_str(&fixture("mtgjson_set_list.json")).unwrap();
+        let listed: MtgjsonFile<Vec<ListedDeck>> = serde_json::from_str(&fixture("mtgjson_deck_list.json")).unwrap();
+        let drop = |id: &str, image: Option<&str>| secret_lair::ListedDrop {
+            secret_lair_id: id.into(),
+            image: image.map(str::to_owned),
+            checked: "2026-12-01".into(),
+        };
+        let drops = SecretLairList {
+            meta: secret_lair::ListMeta::default(),
+            data: [
+                (
+                    "PixelPerfect_SLD".to_owned(),
+                    drop("1018598", Some("https://cdn.test/a.png")),
+                ),
+                // Its page named no picture: none is looked for.
+                ("RiseOfThePolygons_SLD".to_owned(), drop("1256026", None)),
+            ]
+            .into(),
+        };
+        let decks = catalog_decks(sets.data, listed.data, Some(&drops));
+        let deck = |name: &str| decks.iter().find(|deck| deck.file_name == name).unwrap();
+        assert_eq!(
+            deck("PixelPerfect_SLD").box_sources[0],
+            BoxSource::SecretLair {
+                id: "1018598".into(),
+                image: Some("https://cdn.test/a.png".into())
+            }
+        );
+        assert!(deck("RiseOfThePolygons_SLD").box_sources.is_empty());
+    }
+
+    #[test]
+    fn reads_the_picture_cardtraders_page_names_only_if_its_the_products() {
+        let page = "https://www.cardtrader.com/en-US/cards/405094";
+        let html = fixture("cardtrader_blueprint.html");
+        assert_eq!(
+            cardtrader_picture(&html, page, "405094").as_deref(),
+            Some(
+                "https://www.cardtrader.com/uploads/blueprints/image/405094/405094-the-hobbit-welcome-deck-black-commander-the-hobbit.jpg"
+            )
+        );
+        // Another product's page, or a picture from elsewhere, isn't this box.
+        assert_eq!(
+            cardtrader_picture(&html, "https://www.cardtrader.com/en-US/cards/1", "1"),
+            None
+        );
+        let meta = |content: &str| format!(r#"<head><meta content='{content}' property="og:image"></head>"#);
+        let elsewhere = meta("https://example.com/uploads/blueprints/image/405094/box.jpg");
+        assert_eq!(cardtrader_picture(&elsewhere, page, "405094"), None);
+        let climbing = meta("/uploads/blueprints/image/405094/../1/box.jpg");
+        assert_eq!(cardtrader_picture(&climbing, page, "405094"), None);
+        // Either quote, either order, and an address relative to the page.
+        assert_eq!(
+            cardtrader_picture(&meta("/uploads/blueprints/image/405094/box.jpg"), page, "405094").as_deref(),
+            Some("https://www.cardtrader.com/uploads/blueprints/image/405094/box.jpg")
+        );
+        assert_eq!(
+            cardtrader_picture("<head><title>CardTrader</title></head>", page, "405094"),
+            None
+        );
     }
 
     #[test]
@@ -939,11 +1191,14 @@ mod tests {
         assert_eq!(names(&catalog, "year<2012").len(), 5);
         assert_eq!(names(&catalog, "year>=2025 t:commander").len(), 7);
         assert_eq!(names(&catalog, "date:2025-04"), names(&catalog, "s:tdc"));
-        assert!(names(&catalog, "t:\"secret lair\"").is_empty());
+        assert_eq!(
+            names(&catalog, "t:\"secret lair\""),
+            ["Rise of the Polygons", "Pixel Perfect"]
+        );
         // Words start words: `arm` is in "Abzan Armor", `rmor` isn't.
         assert_eq!(names(&catalog, "arm"), ["Abzan Armor"]);
         assert!(names(&catalog, "rmor").is_empty());
-        assert_eq!(catalog.search(&DeckFilter::default(), 3).total, 12);
+        assert_eq!(catalog.search(&DeckFilter::default(), 3).total, 15);
         assert_eq!(catalog.search(&DeckFilter::default(), 3).decks.len(), 3);
     }
 
