@@ -59,6 +59,14 @@ the box, its commander first.
   <img alt="The Decks tab searching set:eoc, with World Shaper picked and its 93 cards downloaded into a folder of its own" src="docs/screenshots/decks-light.png" />
 </picture>
 
+The buttons beside the count lay the decks out as a grid, as above, or as a list, one deck to a row
+with its box beside its name and set:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/decks-list-dark.png" />
+  <img alt="The Decks tab as a list: Counter Intelligence and World Shaper one to a row, each box to the left of its name and set" src="docs/screenshots/decks-list-light.png" />
+</picture>
+
 Files are named from a template, `NAME (ARTIST) [SET] {NUMBER}` by default, and by default go in
 `mtgpics/` and `scryfall/` folders (and `web/` for copies you find), with a folder for each layout:
 `MDFC Front` and `MDFC Back`, `Adventure`, `Saga`, `Basic`. A double-faced card is saved as one
