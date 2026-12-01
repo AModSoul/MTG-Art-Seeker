@@ -11,7 +11,7 @@ use std::{
     time::{Instant, SystemTime},
 };
 
-use futures::{channel::mpsc, StreamExt};
+use futures::{channel::mpsc, stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, Notify};
 use tokio_util::sync::CancellationToken;
@@ -251,6 +251,19 @@ struct Job {
     request: Request,
 }
 
+/// A job waiting its turn to download.
+struct QueuedJob {
+    id: u32,
+    cards: Cards,
+}
+
+/// A queued job's cards: known when it was queued, or being looked up ahead
+/// of its turn, so every job's are known well before the downloads end.
+enum Cards {
+    Known(Vec<Card>),
+    LookedUp(oneshot::Receiver<std::result::Result<Vec<Card>, JobStatus>>),
+}
+
 /// Everything a job reads while it runs.
 struct Context<'a> {
     http: &'a Http,
@@ -405,11 +418,47 @@ pub async fn run(
     };
     let context = &context;
     // The jobs, queued: the run's own, then any tokens added once they're
-    // known. The queue ends once nothing more can be added to it.
-    let (queue, queued) = mpsc::unbounded::<Job>();
-    for job in jobs {
-        let _ = queue.unbounded_send(job);
+    // known. The queue ends once nothing more can be added to it. A list's
+    // lines whose cards aren't known yet are looked up ahead of their turn.
+    let (queue, queued) = mpsc::unbounded::<QueuedJob>();
+    let mut lookups = Vec::new();
+    for Job { id, request } in jobs {
+        let cards = match request {
+            Request::Card(card) | Request::Line { card: Some(card), .. } => {
+                if let Some(scout) = context.scout {
+                    scout.found(id, std::slice::from_ref(&card));
+                }
+                Cards::Known(vec![card])
+            }
+            Request::Line { line, card: None } => {
+                let (found, cards) = oneshot::channel();
+                lookups.push((id, line, found));
+                Cards::LookedUp(cards)
+            }
+        };
+        let _ = queue.unbounded_send(QueuedJob { id, cards });
     }
+    let looked_up = stream::iter(lookups).for_each_concurrent(CONCURRENCY, |(id, line, found)| async move {
+        let status = |status| emit(RunEvent::Job { id, status });
+        status(JobStatus::Resolving);
+        let cards = look_up(&line, context).await;
+        if let Some(scout) = context.scout {
+            scout.found(id, cards.as_deref().unwrap_or_default());
+        }
+        // Queued until its turn to download comes; a failure is its last word.
+        status(match &cards {
+            Ok(_) => JobStatus::Queued,
+            Err(failed) => failed.clone(),
+        });
+        let _ = found.send(cards);
+    });
+    let looked_up = async {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {}
+            () = looked_up => {}
+        }
+    };
     let tokens_added = add_tokens(
         Added {
             http,
@@ -441,15 +490,17 @@ pub async fn run(
                 let artists_found = &artists_found;
                 async move {
                     let id = job.id;
-                    let status = tokio::select! {
+                    let (status, reported) = tokio::select! {
                         biased;
-                        _ = cancel.cancelled() => JobStatus::Cancelled,
-                        status = process(job, context) => status,
+                        _ = cancel.cancelled() => (JobStatus::Cancelled, false),
+                        outcome = process(job, context) => outcome,
                     };
-                    emit(RunEvent::Job {
-                        id,
-                        status: status.clone(),
-                    });
+                    if !reported {
+                        emit(RunEvent::Job {
+                            id,
+                            status: status.clone(),
+                        });
+                    }
                     if let (JobStatus::Done { files, .. }, Some(_)) = (&status, local.artists) {
                         let mut asked = asked.lock().unwrap_or_else(|p| p.into_inner());
                         for file in files {
@@ -488,7 +539,7 @@ pub async fn run(
             _ = websites => {}
         }
     };
-    let (statuses, (), ()) = tokio::join!(jobs_done, websites, tokens_added);
+    let (statuses, (), (), ()) = tokio::join!(jobs_done, looked_up, websites, tokens_added);
     finish(statuses, started, emit)
 }
 
@@ -509,7 +560,7 @@ async fn add_tokens(
     run: Added<'_>,
     scout: Option<&Scout>,
     answer: Option<Option<oneshot::Receiver<bool>>>,
-    queue: mpsc::UnboundedSender<Job>,
+    queue: mpsc::UnboundedSender<QueuedJob>,
 ) {
     let (Some(scout), Some(answer)) = (scout, answer) else {
         return;
@@ -540,8 +591,13 @@ async fn add_tokens(
     (run.emit)(RunEvent::Added {
         jobs: added.iter().map(|job| job.info(run.settings)).collect(),
     });
-    for job in added {
-        let _ = queue.unbounded_send(job);
+    for Job { id, request } in added {
+        if let Request::Card(card) = request {
+            let _ = queue.unbounded_send(QueuedJob {
+                id,
+                cards: Cards::Known(vec![card]),
+            });
+        }
     }
 }
 
@@ -695,31 +751,37 @@ fn search_options(settings: &Settings, by_release: Option<Direction>) -> SearchO
     }
 }
 
-async fn process(job: Job, context: &Context<'_>) -> JobStatus {
-    let emit = |status| (context.emit)(RunEvent::Job { id: job.id, status });
-    let cards = match job.request {
-        Request::Card(card) => Ok(vec![card]),
-        Request::Line { card: Some(card), .. } => Ok(vec![card]),
-        Request::Line { line, card: None } => {
-            emit(JobStatus::Resolving);
-            match resolve(&line, context).await {
-                Ok(cards) if cards.is_empty() => Err(JobStatus::Failed {
-                    error: "Not found on Scryfall".into(),
-                }),
-                Ok(cards) => Ok(cards),
-                Err(error) => Err(JobStatus::Failed {
-                    error: format!("Scryfall: {error}"),
-                }),
-            }
-        }
-    };
-    if let Some(scout) = context.scout {
-        scout.found(job.id, cards.as_deref().unwrap_or_default());
+/// A list line's cards, or how the job failed if they can't be found.
+async fn look_up(line: &CardLine, context: &Context<'_>) -> std::result::Result<Vec<Card>, JobStatus> {
+    match resolve(line, context).await {
+        Ok(cards) if cards.is_empty() => Err(JobStatus::Failed {
+            error: "Not found on Scryfall".into(),
+        }),
+        Ok(cards) => Ok(cards),
+        Err(error) => Err(JobStatus::Failed {
+            error: format!("Scryfall: {error}"),
+        }),
     }
-    let cards = match cards {
-        Ok(cards) => cards,
-        Err(failed) => return failed,
+}
+
+/// Saves a queued job's art once its cards are known, and says how it went,
+/// and whether the job has said so already: one whose lookup failed has.
+async fn process(job: QueuedJob, context: &Context<'_>) -> (JobStatus, bool) {
+    let cards = match job.cards {
+        Cards::Known(cards) => cards,
+        Cards::LookedUp(cards) => match cards.await {
+            Ok(Ok(cards)) => cards,
+            Ok(Err(failed)) => return (failed, true),
+            // The lookups were cancelled.
+            Err(_) => return (JobStatus::Cancelled, false),
+        },
     };
+    (download(job.id, cards, context).await, false)
+}
+
+/// Saves the art of a job's cards.
+async fn download(id: u32, cards: Vec<Card>, context: &Context<'_>) -> JobStatus {
+    let emit = |status| (context.emit)(RunEvent::Job { id, status });
 
     // Each card with the settings it's saved with: the full card scan's, for
     // a card the full-card query matches.

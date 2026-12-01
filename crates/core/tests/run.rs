@@ -2327,8 +2327,8 @@ fn bulk_card(cdn: &str, name: &str) -> Value {
 }
 
 /// Card data with every card in the fixture, Scryfall's lookups never asked,
-/// and every image on the CDN.
-async fn tokens_setup(servers: &Servers, dir: &Path) -> CardData {
+/// and every image on the CDN, each sent after `delay`.
+async fn tokens_setup(servers: &Servers, dir: &Path, delay: Duration) -> CardData {
     publish_bulk_data(servers, "2026-11-07T10:06:55.230+00:00").await;
     let data = CardData::open(dir.to_owned());
     data.refresh(&servers.http()).await.unwrap();
@@ -2340,7 +2340,11 @@ async fn tokens_setup(servers: &Servers, dir: &Path) -> CardData {
             .await;
     }
     Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200).set_body_raw(JPEG.to_vec(), "image/jpeg"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(JPEG.to_vec(), "image/jpeg")
+                .set_delay(delay),
+        )
         .mount(&servers.cdn)
         .await;
     data
@@ -2416,7 +2420,7 @@ fn token_events(events: &[RunEvent]) -> (Option<Vec<String>>, Vec<(u32, String)>
 async fn adds_the_tokens_and_emblems_a_lists_cards_make() {
     let servers = Servers::start().await;
     let dir = tempfile::tempdir().unwrap();
-    let data = tokens_setup(&servers, dir.path()).await;
+    let data = tokens_setup(&servers, dir.path(), Duration::ZERO).await;
     let cards = data.current().unwrap();
     let out = tempfile::tempdir().unwrap();
 
@@ -2455,10 +2459,47 @@ async fn adds_the_tokens_and_emblems_a_lists_cards_make() {
 }
 
 #[tokio::test]
+async fn asks_about_tokens_before_the_downloads_are_done() {
+    let servers = Servers::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    // Slow downloads: the first few take a while, and the rest wait their turn.
+    let data = tokens_setup(&servers, dir.path(), Duration::from_millis(300)).await;
+    let cards = data.current().unwrap();
+    let out = tempfile::tempdir().unwrap();
+
+    // More cards than are downloaded at once, the one that makes a token last
+    // and named without a set, so it's looked up rather than known from the start.
+    let text = "Lightning Bolt (LEA) 161\nDemonic Tutor (CMM) 150\nBlightsteel Colossus (MBS) 99\n\
+                Agadeem's Awakening (ZNR) 90\nDemonic Tutor (CMM) 509\nKarn, Scion of Urza";
+    let (summary, events) =
+        run_with_tokens(&servers, Some(&cards), out.path(), text, TokenImport::Ask, Some(true)).await;
+
+    let asked = events
+        .iter()
+        .position(|event| matches!(event, RunEvent::TokensFound { .. }))
+        .expect("asked about tokens");
+    let first_done = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                RunEvent::Job {
+                    status: JobStatus::Done { .. },
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    assert!(asked < first_done, "asked only after a job was done: {events:?}");
+    assert_eq!(token_events(&events).1, [(7, "Construct (TDOM) 14".to_owned())]);
+    assert_eq!((summary.jobs, summary.done), (7, 7), "{events:?}");
+}
+
+#[tokio::test]
 async fn adds_tokens_only_when_the_user_says_to() {
     let servers = Servers::start().await;
     let dir = tempfile::tempdir().unwrap();
-    let data = tokens_setup(&servers, dir.path()).await;
+    let data = tokens_setup(&servers, dir.path(), Duration::ZERO).await;
     let cards = data.current().unwrap();
     let construct = vec!["Construct (TDOM) 14".to_owned()];
 
