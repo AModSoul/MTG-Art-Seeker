@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, mocked, screen, userEvent, waitFor } from "storybook/test";
+import { expect, mocked, screen, userEvent, waitFor, within } from "storybook/test";
 
 import { abzanArmor, allDecks, eocDecks, worldShaper } from "@/__fixtures__/decks";
 import { api } from "@/api";
@@ -41,6 +41,77 @@ export const AllDecks: Story = {
     await waitFor(() => expect(canvas.getByAltText("The box of Abzan Armor")).toBeVisible());
     await expect(canvas.queryByAltText("The box of Arzakon's Minions")).not.toBeInTheDocument();
     await expect(canvas.queryByRole("button", { name: "Show more" })).not.toBeInTheDocument();
+  },
+};
+
+/** The tops of the deck tiles, in order. */
+async function tileTops(canvas: { findByRole: typeof screen.findByRole }) {
+  const decks = await canvas.findByRole("radiogroup", { name: "Precon decks" });
+  return within(decks)
+    .getAllByRole("radio")
+    .map((radio) => Math.round(radio.closest("label")?.getBoundingClientRect().top ?? 0));
+}
+
+/** One deck to a row, its box picture to the left of its name and its set. */
+export const ListView: Story = {
+  beforeEach: () => {
+    useInput.setState({ deckView: "list" });
+  },
+  play: async ({ canvas }) => {
+    await expect(await canvas.findByText("4 decks")).toBeVisible();
+    const box = await canvas.findByAltText("The box of Abzan Armor");
+    await waitFor(() => expect(box).toBeVisible());
+    const name = canvas.getByText("Abzan Armor");
+    await expect(box.getBoundingClientRect().right).toBeLessThanOrEqual(
+      name.getBoundingClientRect().left,
+    );
+    await expect(canvas.getByText("Tarkir: Dragonstorm Commander")).toBeVisible();
+    const tops = await tileTops(canvas);
+    await expect(new Set(tops).size).toBe(tops.length);
+  },
+};
+
+/** The buttons left of the count lay the decks out, and the choice is kept. */
+export const ChangeTheLayout: Story = {
+  play: async ({ canvas }) => {
+    await expect(await canvas.findByText("4 decks")).toBeVisible();
+    const layouts = canvas.getByRole("radiogroup", { name: "Lay out the decks" });
+    // The buttons come before the count.
+    await expect(layouts.getBoundingClientRect().right).toBeLessThanOrEqual(
+      canvas.getByText("4 decks").getBoundingClientRect().left,
+    );
+    await expect(canvas.getByRole("radio", { name: "Grid" })).toBeChecked();
+
+    await userEvent.click(canvas.getByRole("radio", { name: "List" }));
+    await expect(useInput.getState().deckView).toBe("list");
+    await waitFor(async () => {
+      const tops = await tileTops(canvas);
+      await expect(new Set(tops).size).toBe(tops.length);
+    });
+
+    await userEvent.click(canvas.getByRole("radio", { name: "Grid" }));
+    await expect(useInput.getState().deckView).toBe("grid");
+    await waitFor(async () => {
+      // Two side by side again.
+      const tops = await tileTops(canvas);
+      await expect(tops[0]).toBe(tops[1]);
+    });
+  },
+};
+
+/** While MTGJSON's list is fetched in the list layout, placeholder rows hold
+ * the decks' place: a box beside two lines. */
+export const LoadingAsAList: Story = {
+  beforeEach: () => {
+    mocked(api.searchDecks).mockReturnValue(new Promise(() => {}));
+    useInput.setState({ deckView: "list" });
+  },
+  play: async ({ canvas, canvasElement }) => {
+    await expect(canvas.getByText("Getting the list of decks from MTGJSON…")).toBeVisible();
+    const skeletons = [...canvasElement.querySelectorAll(".chakra-skeleton")];
+    await expect(skeletons).toHaveLength(18);
+    const [box, line] = skeletons.map((skeleton) => skeleton.getBoundingClientRect());
+    await expect(box?.right ?? 0).toBeLessThanOrEqual(line?.left ?? 0);
   },
 };
 

@@ -32,6 +32,9 @@ import {
 
 export type InputTab = "list" | "search" | "preset" | "deck";
 
+/** How the precon decks are laid out: two to a row, or one to a row with its box beside it. */
+export type DeckView = "grid" | "list";
+
 /** The precon deck picked to download, as much of it as the panel shows. */
 export type PickedDeck = Pick<DeckSummary, "fileName" | "name" | "code" | "setName">;
 
@@ -48,11 +51,20 @@ interface InputState {
   /** The folder a deck's art goes in, when the setting for it is on: the
    * deck's name when it's picked, and whatever the user makes it after. */
   deckFolder: string;
+  deckView: DeckView;
   setInput: (
     patch: Partial<
       Pick<
         InputState,
-        "tab" | "text" | "folder" | "query" | "presetId" | "deckQuery" | "deck" | "deckFolder"
+        | "tab"
+        | "text"
+        | "folder"
+        | "query"
+        | "presetId"
+        | "deckQuery"
+        | "deck"
+        | "deckFolder"
+        | "deckView"
       >
     >,
   ) => void;
@@ -69,6 +81,7 @@ export const useInput = create<InputState>()(
       deckQuery: "",
       deck: null,
       deckFolder: "",
+      deckView: "grid",
       setInput: (patch) => set(patch),
     }),
     { name: "input" },
