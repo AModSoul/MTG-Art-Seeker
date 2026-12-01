@@ -112,6 +112,10 @@ export const ChangeSettings: Story = {
       "Scryfall only",
     );
     await userEvent.click(screen.getByRole("radio", { name: "Oldest" }));
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Related tokens" }),
+      "Never import",
+    );
 
     const naming = screen.getByLabelText("File names");
     await userEvent.clear(naming);
@@ -127,6 +131,7 @@ export const ChangeSettings: Story = {
         sources: "scryfallOnly",
         printing: "oldest",
         naming: "NAME - SET",
+        tokens: "never",
       }),
     );
   },

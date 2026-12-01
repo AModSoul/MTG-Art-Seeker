@@ -9,6 +9,7 @@ import type { Printing } from "@/bindings/Printing";
 import type { ScryfallImage } from "@/bindings/ScryfallImage";
 import type { Settings } from "@/bindings/Settings";
 import type { SourceMode } from "@/bindings/SourceMode";
+import type { TokenImport } from "@/bindings/TokenImport";
 import { DataListItem, DataListRoot } from "@mtg-art/ui/data-list";
 import {
   DrawerBody,
@@ -38,6 +39,12 @@ const SOURCES: Option<SourceMode>[] = [
 const SCRYFALL_IMAGES: Option<ScryfallImage>[] = [
   { value: "artCrop", label: "Art crop (JPEG)" },
   { value: "fullCard", label: "Full card scan (PNG)" },
+];
+
+const TOKEN_IMPORTS: Option<TokenImport>[] = [
+  { value: "ask", label: "Always ask" },
+  { value: "always", label: "Always import" },
+  { value: "never", label: "Never import" },
 ];
 
 const PRINTINGS: Option<Printing>[] = [
@@ -226,6 +233,22 @@ function SettingsForm({ settings }: { settings: Settings }) {
       <Fieldset.Root>
         <Fieldset.Legend>Searching</Fieldset.Legend>
         <Fieldset.Content>{switches("searching")}</Fieldset.Content>
+      </Fieldset.Root>
+
+      <Fieldset.Root>
+        <Fieldset.Legend>Tokens and emblems</Fieldset.Legend>
+        <Fieldset.Content>
+          <Field
+            label="Related tokens"
+            helperText="Whether a download adds the tokens and emblems its cards make, once they are looked up."
+          >
+            <OptionSelect
+              value={settings.tokens}
+              options={TOKEN_IMPORTS}
+              onChange={(tokens) => update({ tokens })}
+            />
+          </Field>
+        </Fieldset.Content>
       </Fieldset.Root>
 
       <Fieldset.Root>

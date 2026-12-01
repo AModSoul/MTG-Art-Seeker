@@ -6,7 +6,14 @@ import { api } from "@/api";
 import type { RunEvent } from "@/bindings/RunEvent";
 import type { RunSummary } from "@/bindings/RunSummary";
 import type { Settings } from "@/bindings/Settings";
-import { sendToCardAnvil, startRun, useCardAnvil, useRun, useSettings } from "@/store";
+import {
+  answerTokens,
+  sendToCardAnvil,
+  startRun,
+  useCardAnvil,
+  useRun,
+  useSettings,
+} from "@/store";
 
 // No Tauri here: the commands the store calls, and the modules that reach Tauri, are stand-ins.
 vi.mock("@/api", () => ({
@@ -15,6 +22,8 @@ vi.mock("@/api", () => ({
     sendToCardAnvil: vi.fn<() => void>(),
     cardAnvilTaken: vi.fn<() => void>(),
     openCardAnvilSite: vi.fn<() => void>(),
+    importTokens: vi.fn<() => void>(),
+    saveSettings: vi.fn<() => void>(),
   },
 }));
 vi.mock("@/appWindow", () => ({ windowFrame: () => "custom" }));
@@ -153,5 +162,86 @@ describe("sends to Card Anvil", () => {
     sendMock.mockRejectedValue("Couldn't start Card Anvil");
     await sendToCardAnvil();
     expect(useCardAnvil.getState().sending).toBe(0);
+  });
+});
+
+describe("the tokens a run's cards make", () => {
+  const importMock = vi.mocked(api.importTokens);
+  const construct = {
+    id: 2,
+    label: "Construct (TDOM) 14",
+    line: "Construct (TDOM) 14",
+    images: 1,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    importMock.mockResolvedValue();
+    vi.mocked(api.saveSettings).mockResolvedValue();
+    useRun.setState(useRun.getInitialState(), true);
+  });
+
+  it("asks, and adds the jobs the run adds", async () => {
+    const send = await started(defaultSettings);
+    send({
+      event: "planned",
+      jobs: [{ id: 1, label: "Karn, Scion of Urza (DOM) 1", line: "Karn", images: 1 }],
+      skipped: [],
+      folder: "/out",
+    });
+    send({ event: "tokensFound", tokens: ["Construct (TDOM) 14"] });
+    await vi.waitFor(() => expect(useRun.getState().tokens).toEqual(["Construct (TDOM) 14"]));
+
+    await answerTokens(true);
+    expect(importMock).toHaveBeenCalledWith(7, true);
+    expect(useRun.getState().tokens).toBeNull();
+    expect(useSettings.getState().settings?.tokens).toBe("ask");
+
+    send({ event: "added", jobs: [construct] });
+    await vi.waitFor(() => expect(useRun.getState().jobs).toHaveLength(2));
+    expect(useRun.getState().jobs[1]).toEqual({ ...construct, status: { state: "queued" } });
+  });
+
+  it.each([
+    [true, "always"],
+    [false, "never"],
+  ] as const)("remembers importing them %s as %s", async (importThem, setting) => {
+    const send = await started(defaultSettings);
+    send({ event: "tokensFound", tokens: ["Construct (TDOM) 14"] });
+    await vi.waitFor(() => expect(useRun.getState().tokens).not.toBeNull());
+
+    await answerTokens(importThem, true);
+    expect(importMock).toHaveBeenCalledWith(7, importThem);
+    expect(useSettings.getState().settings?.tokens).toBe(setting);
+  });
+
+  it("stops asking once the run is over", async () => {
+    const send = await started(defaultSettings);
+    send({ event: "tokensFound", tokens: ["Construct (TDOM) 14"] });
+    send({ event: "finished", summary: finishedSummary });
+    await vi.waitFor(() => expect(useRun.getState().running).toBe(false));
+    expect(useRun.getState().tokens).toBeNull();
+    await answerTokens(true);
+    expect(importMock).not.toHaveBeenCalled();
+  });
+
+  it("answers a run whose id hasn't arrived yet once it does", async () => {
+    let resolveId: ((id: number) => void) | undefined;
+    startRunMock.mockImplementation((_input, _settings, onEvent) => {
+      onEvent({ event: "tokensFound", tokens: ["Construct (TDOM) 14"] });
+      return new Promise((resolve) => {
+        resolveId = resolve;
+      });
+    });
+    useSettings.setState({ settings: defaultSettings });
+    const running = startRun({ kind: "list", text: "Karn, Scion of Urza" });
+    await vi.waitFor(() => expect(useRun.getState().tokens).not.toBeNull());
+    const answered = answerTokens(true);
+    await settle();
+    expect(importMock).not.toHaveBeenCalled();
+    resolveId?.(9);
+    await running;
+    await answered;
+    expect(importMock).toHaveBeenCalledWith(9, true);
   });
 });

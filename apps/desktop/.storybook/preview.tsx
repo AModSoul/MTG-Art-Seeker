@@ -57,6 +57,7 @@ const preview: Preview = {
     mocked(api.cardAnvilStatus).mockResolvedValue(installedCardAnvil);
     mocked(api.openCardAnvilSite).mockResolvedValue();
     mocked(api.cancelRun).mockResolvedValue();
+    mocked(api.importTokens).mockResolvedValue();
     mocked(api.revealFile).mockResolvedValue();
     mocked(api.openFolder).mockResolvedValue();
     mocked(api.startRun).mockResolvedValue(1);

@@ -29,6 +29,7 @@ use mtg_art_core::{
 };
 use tauri::{ipc::Channel, AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 /// How often the app checks whether Scryfall has published newer card data.
@@ -44,7 +45,7 @@ struct AppState {
     history: Option<Arc<History>>,
     /// MTGJSON's precon decks and their boxes' pictures.
     decks: Decks,
-    runs: Mutex<HashMap<u32, CancellationToken>>,
+    runs: Mutex<HashMap<u32, RunControl>>,
     next_run: AtomicU32,
     /// What recent runs saved, by run id.
     records: Mutex<HashMap<u32, RunRecord>>,
@@ -64,6 +65,14 @@ struct AppState {
     /// Held while art is sent to Card Anvil, so one send waits for the last
     /// to be taken.
     card_anvil_sending: tokio::sync::Mutex<()>,
+}
+
+/// What a run in progress is told by the user.
+struct RunControl {
+    cancel: CancellationToken,
+    /// Where the answer goes when the run asks whether to add its cards'
+    /// tokens, until it's given.
+    tokens: Option<oneshot::Sender<bool>>,
 }
 
 /// What's kept of a run, so an image the user finds later is saved where the
@@ -269,11 +278,14 @@ fn start_run(
         );
     }
     let cancel = CancellationToken::new();
-    state
-        .runs
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert(id, cancel.clone());
+    let (tokens, tokens_answer) = oneshot::channel();
+    lock(&state.runs).insert(
+        id,
+        RunControl {
+            cancel: cancel.clone(),
+            tokens: Some(tokens),
+        },
+    );
     let http = state.http.clone();
     // The run keeps the card data it started with, even if an update lands meanwhile.
     let cards = state.cards.current();
@@ -297,7 +309,7 @@ fn start_run(
             history: history.as_deref(),
             artists: Some(&state.artists),
         };
-        engine::run(&http, input, &settings, local, &cancel, &emit).await;
+        engine::run(&http, input, &settings, local, &cancel, Some(tokens_answer), &emit).await;
         lock(&state.runs).remove(&id);
     });
     Ok(id)
@@ -305,9 +317,22 @@ fn start_run(
 
 #[tauri::command]
 fn cancel_run(state: State<AppState>, id: u32) {
-    if let Some(cancel) = state.runs.lock().unwrap_or_else(|p| p.into_inner()).get(&id) {
-        cancel.cancel();
+    if let Some(control) = lock(&state.runs).get(&id) {
+        control.cancel.cancel();
     }
+}
+
+/// Answers run `run`'s question whether to add the tokens its cards make:
+/// `import` adds them to the run.
+#[tauri::command]
+fn import_tokens(state: State<AppState>, run: u32, import: bool) -> CommandResult<()> {
+    let answer = lock(&state.runs)
+        .get_mut(&run)
+        .and_then(|control| control.tokens.take())
+        .ok_or("That download is over.")?;
+    // A run that has just ended no longer needs the answer.
+    let _ = answer.send(import);
+    Ok(())
 }
 
 /// Opens `site`, in a window of its own, to look for a larger copy of face
@@ -934,6 +959,7 @@ pub fn run() {
             read_card_list,
             start_run,
             cancel_run,
+            import_tokens,
             reveal_file,
             open_folder,
             card_data_status,

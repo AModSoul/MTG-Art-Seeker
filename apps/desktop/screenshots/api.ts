@@ -51,6 +51,7 @@ export const api: typeof realApi = {
   deckBox: async (fileName) => recording().boxes?.[fileName] ?? null,
   readCardList: async () => ({ text: "", name: "" }),
   cancelRun: done,
+  importTokens: done,
   revealFile: done,
   openFolder: done,
   cardDataStatus: async () =>

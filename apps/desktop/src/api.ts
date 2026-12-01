@@ -33,6 +33,9 @@ export const api = {
   deckBox: (fileName: string) => invoke<string | null>("deck_box", { fileName }),
   readCardList: (path: string) => invoke<ListFile>("read_card_list", { path }),
   cancelRun: (id: number) => invoke<void>("cancel_run", { id }),
+  /** Answers run `run`'s question whether to add the tokens its cards make. */
+  importTokens: (run: number, importThem: boolean) =>
+    invoke<void>("import_tokens", { run, import: importThem }),
   revealFile: (path: string) => invoke<void>("reveal_file", { path }),
   openFolder: (path: string) => invoke<void>("open_folder", { path }),
   cardDataStatus: () => invoke<CardDataStatus>("card_data_status"),
