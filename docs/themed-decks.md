@@ -54,8 +54,8 @@ Only the card's name is required. A header is matched by the words in it, in any
 | Link        | `art source`, `art link`, or is `link`        | `https://…`                     |
 | Artist      | `artist`                                      | `Jane Doe`                      |
 
-A nickname is read as the things to look for: `Morpha / Gyorg` is two wishes, and
-`Ganondorf, King of Evil` looks for `Ganondorf`. A double-faced card whose nickname also has `//`
+A nickname is read as the things to look for: `Morpha / Gyorg` is two wishes, `Sage of Light (Rauru)`
+is another two, and `Ganondorf, King of Evil` looks for `Ganondorf`. A double-faced card whose nickname also has `//`
 gives each face its own.
 
 ### JSON
@@ -106,14 +106,14 @@ settings. It's saved after every change.
 Each row opens the **finder window** on a search for its wish. The core builds the address
 (`themed::search`), as it does for a larger copy:
 
-| Site          | How it's searched                                                        |
-| ------------- | ------------------------------------------------------------------------ |
-| Google Images | The wish and theme. Can be limited to pages from before July 2022        |
-| ArtStation    | Artwork search. By hand only: its terms don't allow automated searching  |
-| DeviantArt    | Its search. Many recent results are generated                            |
-| Pixiv         | Its tag search. Needs a login for most of it. By hand only               |
-| Danbooru      | Its all-ages site, `safebooru.donmai.us`, by tag, generated art left out |
-| Wallhaven     | Its search, all-ages only. Large images; the artist is often missing     |
+| Site          | How it's searched                                                                                                                                                                       |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Google Images | The wish and theme. Can be limited to pages from before July 2022                                                                                                                       |
+| ArtStation    | Artwork search. By hand only: its terms don't allow automated searching                                                                                                                 |
+| DeviantArt    | Its search. Many recent results are generated                                                                                                                                           |
+| Pixiv         | Its tag search. Needs a login for most of it. By hand only                                                                                                                              |
+| Danbooru      | Its all-ages site, `safebooru.donmai.us`, by the wish's tag and the theme's. A visitor gets two tags, so generated art can't be left out as well; it was 66 of 43,517 pictures of Zelda |
+| Wallhaven     | Its search, all-ages only. Large images; the artist is often missing                                                                                                                    |
 
 Saving works as it does now: save an image in the window, or choose **Find the art on this page**.
 
@@ -151,8 +151,8 @@ ArtStation, X, Bluesky), and the user can always change it. The file is then ren
 
 In order of how much each can be trusted:
 
-1. **The site's own label or tag.** Danbooru tags it (`ai-generated`, `ai-assisted`); leave those
-   out. DeviantArt and Pixiv label it on the page.
+1. **The site's own label or tag.** Danbooru tags it (`ai-generated`, `ai-assisted`); drop
+   those from an automatic search. DeviantArt and Pixiv label it on the page.
 2. **The date it was first posted.** Before July 2022, almost nothing was generated. Some addresses
    hold the date: Pixiv's image paths, and the ids in X's.
 3. **What the user sees.** The board says what isn't known, rather than that an image is fine.
@@ -185,10 +185,10 @@ Each gets a limiter of its own in `http::Http`, like every other site.
 
 **1. The board, searched by hand** (`feat/themed-decks`)
 
-- [ ] `core`: read a wish list from a spreadsheet, JSON or a card list
-- [ ] `core`: build a board, a row for each face, and keep it on disk
-- [ ] `core`: build each site's search
-- [ ] `core`: save a pick, with its artist, page and size
+- [x] `core`: read a wish list from a spreadsheet, JSON or a card list
+- [x] `core`: build a board, a row for each face, and keep it on disk
+- [x] `core`: build each site's search
+- [x] `core`: save a pick, with its artist, page and size
 - [ ] `desktop`: commands, and the finder window saving to a board
 - [ ] `desktop`: the board
 - [ ] Send a board to Card Anvil, and write its credits list

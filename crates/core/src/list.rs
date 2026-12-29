@@ -126,7 +126,8 @@ const HEADINGS: &[&str] = &[
 
 /// A leading count: `4 `, `4x `, `SB: 2 `. Capped at three digits so names
 /// such as `1996 World Champion` keep their number.
-static QUANTITY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:SB:\s*)?\d{1,3}x?\s+(.+)$").unwrap());
+static QUANTITY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:SB:\s*)?(?<count>\d{1,3})x?\s+(?<card>.+)$").unwrap());
 
 /// `Name (SET)` with an optional collector number — `123`, `(123)` or
 /// `{123}`; anything after it — foil markers, Archidekt categories and tags —
@@ -181,7 +182,7 @@ pub fn parse_line(line: &str) -> Option<CardLine> {
         .unwrap_or(line)
         .trim();
     if let Some(captures) = QUANTITY.captures(rest) {
-        rest = captures.get(1).map_or(rest, |m| m.as_str());
+        rest = captures.name("card").map_or(rest, |m| m.as_str());
     }
     let captures = BRACKET_SET_NUMBER.captures(rest).or_else(|| SET_NUMBER.captures(rest));
     let (name, set, number) = match captures {
@@ -198,6 +199,11 @@ pub fn parse_line(line: &str) -> Option<CardLine> {
         set,
         number,
     })
+}
+
+/// How many of the card a line asks for, when it says: `4` in `4x Damnation`.
+pub fn line_count(line: &str) -> Option<u32> {
+    QUANTITY.captures(line.trim())?["count"].parse().ok()
 }
 
 /// `106` from `(106)` or `{106}`.
@@ -245,6 +251,14 @@ mod tests {
         assert_eq!(parse("4x Damnation"), card("Damnation", None, None));
         assert_eq!(parse("SB: 2 Damnation"), card("Damnation", None, None));
         assert_eq!(parse("100 Swamp"), card("Swamp", None, None));
+    }
+
+    #[test]
+    fn reads_counts() {
+        assert_eq!(line_count("4x Damnation"), Some(4));
+        assert_eq!(line_count(" SB: 2 Damnation"), Some(2));
+        assert_eq!(line_count("Damnation"), None);
+        assert_eq!(line_count("1996 World Champion"), None);
     }
 
     #[test]

@@ -1,0 +1,216 @@
+//! Where to look for art of something, rather than for a card's own art.
+//!
+//! These are the addresses the finder window opens, for the user to look
+//! through. The app makes no request to them itself.
+
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use super::wishlist::Theme;
+
+/// Where the user can look for art of a wish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum ThemedSite {
+    GoogleImages,
+    /// Google Images, of pages from before generated art was common.
+    GoogleImagesBefore,
+    Artstation,
+    Deviantart,
+    Pixiv,
+    /// Danbooru's all-ages site.
+    Danbooru,
+    Wallhaven,
+}
+
+impl ThemedSite {
+    pub const ALL: [Self; 7] = [
+        Self::GoogleImages,
+        Self::GoogleImagesBefore,
+        Self::Artstation,
+        Self::Deviantart,
+        Self::Pixiv,
+        Self::Danbooru,
+        Self::Wallhaven,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::GoogleImages => "Google Images",
+            Self::GoogleImagesBefore => "Google Images, before July 2022",
+            Self::Artstation => "ArtStation",
+            Self::Deviantart => "DeviantArt",
+            Self::Pixiv => "Pixiv",
+            Self::Danbooru => "Danbooru",
+            Self::Wallhaven => "Wallhaven",
+        }
+    }
+}
+
+/// Midjourney and Stable Diffusion opened to everyone that summer: almost
+/// nothing older is generated.
+const BEFORE_GENERATED: &str = "2022-07-01";
+
+/// Where to open `site` to look for `wish`, something from `theme`. `None`
+/// when there's nothing to look for.
+pub fn search_url(site: ThemedSite, wish: &str, theme: &Theme) -> Option<Url> {
+    let wish = wish.trim();
+    if wish.is_empty() {
+        return None;
+    }
+    let words = with_theme(wish, theme.search_words());
+    let with = |url: &str, query: &[(&str, &str)]| {
+        let mut url = Url::parse(url).expect("a valid URL");
+        url.query_pairs_mut().extend_pairs(query);
+        url
+    };
+    const GOOGLE: &str = "https://www.google.com/search";
+    Some(match site {
+        ThemedSite::GoogleImages => with(GOOGLE, &[("udm", "2"), ("q", &format!("{words} art"))]),
+        ThemedSite::GoogleImagesBefore => with(
+            GOOGLE,
+            &[("udm", "2"), ("q", &format!("{words} art before:{BEFORE_GENERATED}"))],
+        ),
+        ThemedSite::Artstation => with(
+            "https://www.artstation.com/search",
+            &[("sort_by", "relevance"), ("query", &words)],
+        ),
+        ThemedSite::Deviantart => with("https://www.deviantart.com/search", &[("q", &words)]),
+        ThemedSite::Pixiv => {
+            let mut url = Url::parse("https://www.pixiv.net/tags").expect("a valid URL");
+            url.path_segments_mut().expect("an http URL").push(&words);
+            url
+        }
+        // Two tags are all a visitor can search for. The theme is worth more
+        // than leaving out generated art, which is rare there: `*link*` alone
+        // finds everyone blinking. The stars find `goron_mask_(zelda)`, and
+        // `the_legend_of_zelda` for `zelda`.
+        ThemedSite::Danbooru => {
+            let second = match tag(theme.search_words()) {
+                theme if theme.is_empty() => "-ai-generated".to_owned(),
+                theme => format!("*{theme}*"),
+            };
+            with(
+                "https://safebooru.donmai.us/posts",
+                &[("tags", &format!("*{}* {second}", tag(wish)))],
+            )
+        }
+        ThemedSite::Wallhaven => with(
+            "https://wallhaven.cc/search",
+            &[
+                ("q", &words),
+                // General and anime, not photos of people.
+                ("categories", "110"),
+                // Only what's fit for work.
+                ("purity", "100"),
+                ("sorting", "relevance"),
+            ],
+        ),
+    })
+}
+
+/// `wish` and the theme's words, unless it has them already.
+fn with_theme(wish: &str, theme: &str) -> String {
+    if theme.is_empty() || wish.to_lowercase().contains(&theme.to_lowercase()) {
+        wish.to_owned()
+    } else {
+        format!("{wish} {theme}")
+    }
+}
+
+/// `wish` as a Danbooru tag: `nayru's_love`. A star would match anything, and
+/// a space would start another tag.
+fn tag(wish: &str) -> String {
+    wish.replace('*', "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("_")
+        .to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn zelda() -> Theme {
+        Theme {
+            name: "The Legend of Zelda".into(),
+            search: "zelda".into(),
+        }
+    }
+
+    fn url(site: ThemedSite, wish: &str) -> String {
+        search_url(site, wish, &zelda()).unwrap().into()
+    }
+
+    #[test]
+    fn looks_for_the_wish_and_its_theme() {
+        let castle = |site| url(site, "Hyrule Castle");
+        assert_eq!(
+            castle(ThemedSite::GoogleImages),
+            "https://www.google.com/search?udm=2&q=Hyrule+Castle+zelda+art"
+        );
+        assert_eq!(
+            castle(ThemedSite::GoogleImagesBefore),
+            "https://www.google.com/search?udm=2&q=Hyrule+Castle+zelda+art+before%3A2022-07-01"
+        );
+        assert_eq!(
+            castle(ThemedSite::Artstation),
+            "https://www.artstation.com/search?sort_by=relevance&query=Hyrule+Castle+zelda"
+        );
+        assert_eq!(
+            castle(ThemedSite::Deviantart),
+            "https://www.deviantart.com/search?q=Hyrule+Castle+zelda"
+        );
+        assert_eq!(
+            castle(ThemedSite::Pixiv),
+            "https://www.pixiv.net/tags/Hyrule%20Castle%20zelda"
+        );
+        assert_eq!(
+            castle(ThemedSite::Danbooru),
+            "https://safebooru.donmai.us/posts?tags=*hyrule_castle*+*zelda*"
+        );
+        assert_eq!(
+            castle(ThemedSite::Wallhaven),
+            "https://wallhaven.cc/search?q=Hyrule+Castle+zelda&categories=110&purity=100&sorting=relevance"
+        );
+    }
+
+    #[test]
+    fn keeps_a_wish_from_changing_the_search() {
+        assert_eq!(
+            url(ThemedSite::Danbooru, "* rating:explicit &x=1"),
+            "https://safebooru.donmai.us/posts?tags=*rating%3Aexplicit_%26x%3D1*+*zelda*"
+        );
+        assert_eq!(
+            url(ThemedSite::Pixiv, "a/../b"),
+            "https://www.pixiv.net/tags/a%2F..%2Fb%20zelda"
+        );
+    }
+
+    #[test]
+    fn adds_the_theme_only_where_its_missing() {
+        assert_eq!(with_theme("Princess Zelda", "zelda"), "Princess Zelda");
+        assert_eq!(with_theme("Link", ""), "Link");
+        let unnamed = Theme {
+            name: "Okami".into(),
+            search: " ".into(),
+        };
+        assert_eq!(with_theme("Issun", unnamed.search_words()), "Issun Okami");
+    }
+
+    #[test]
+    fn leaves_out_generated_art_on_danbooru_without_a_theme() {
+        let url = search_url(ThemedSite::Danbooru, "Link", &Theme::default()).unwrap();
+        assert_eq!(url.query(), Some("tags=*link*+-ai-generated"));
+    }
+
+    #[test]
+    fn looks_for_nothing_without_a_wish() {
+        for site in ThemedSite::ALL {
+            assert_eq!(search_url(site, " ", &zelda()), None);
+        }
+    }
+}

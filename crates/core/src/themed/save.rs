@@ -1,0 +1,412 @@
+//! Saves the art picked for a [`BoardRow`].
+//!
+//! It's kept apart from [`crate::manual`], which saves a larger copy of a
+//! card's own art: this art is meant to be different, so it isn't checked
+//! against the card's, and the history never hears of it. Otherwise a later
+//! run of the same card would get it.
+
+use std::path::{Path, PathBuf};
+
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
+use tokio::io::AsyncReadExt;
+use ts_rs::TS;
+
+use super::board::{Board, BoardRow, RowFace};
+use crate::{
+    engine::{output_dir_for, PathReserver, TempFile},
+    faces::UNKNOWN_ARTIST,
+    http::ImageKind,
+    imagesize::{image_size, ImageSize},
+    manual::is_web_url,
+    naming::{file_stem, NameParts},
+    settings::Settings,
+    Error, Result,
+};
+
+/// The folder themed art goes in, with [`Settings::source_folders`] on.
+const FOLDER: &str = "themed";
+
+/// The art picked for a [`BoardRow`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PickedArt {
+    pub path: String,
+    /// Blank when nobody has said who made it.
+    pub artist: String,
+    /// Where the image was downloaded from, if it can be again.
+    pub url: Option<String>,
+    /// The page it was on.
+    pub page: Option<String>,
+    pub size: Option<ImageSize>,
+    /// How it would print; `None` if its size couldn't be read.
+    pub print: Option<PrintSize>,
+}
+
+/// How a picture would print, cropped to fill a normal card's art box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PrintSize {
+    pub dpi: u32,
+    pub quality: PrintQuality,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum PrintQuality {
+    /// 600 DPI and up.
+    Good,
+    /// 300 DPI and up.
+    Usable,
+    Small,
+}
+
+/// The art box of Card Anvil's M15 frame at [`SHEET_DPI`], in pixels.
+const ART_BOX: (u32, u32) = (2512, 1839);
+const SHEET_DPI: u32 = 1200;
+
+impl PrintSize {
+    fn of(size: ImageSize) -> Self {
+        let across = |pixels: u32, of: u32| u64::from(SHEET_DPI) * u64::from(pixels) / u64::from(of);
+        // The side that has to be stretched the most to fill the box.
+        let dpi = across(size.width, ART_BOX.0).min(across(size.height, ART_BOX.1));
+        Self {
+            dpi: u32::try_from(dpi).unwrap_or(u32::MAX),
+            quality: match dpi {
+                600.. => PrintQuality::Good,
+                300.. => PrintQuality::Usable,
+                _ => PrintQuality::Small,
+            },
+        }
+    }
+}
+
+/// Saves the image at `downloaded`, which the user picked at `image_url` on
+/// `page`, as the art of `row`, a row of `board`. The file its last pick was
+/// saved as is replaced. `downloaded` is left where it is.
+pub async fn save_pick(
+    settings: &Settings,
+    board: &Board,
+    row: &BoardRow,
+    downloaded: &Path,
+    image_url: &str,
+    page: Option<&str>,
+) -> Result<PickedArt> {
+    let face = face_of(row)?;
+    let mut head = Vec::with_capacity(12);
+    tokio::fs::File::open(downloaded)
+        .await?
+        .take(12)
+        .read_to_end(&mut head)
+        .await?;
+    let kind = ImageKind::sniff(&head).ok_or_else(|| Error::Invalid {
+        url: image_url.to_owned(),
+        reason: "it isn't a JPEG, PNG or WebP image".into(),
+    })?;
+    let page = page.filter(|page| is_web_url(page)).map(str::to_owned);
+    let artist = page
+        .as_deref()
+        .and_then(artist_from_page)
+        // The list's credit is for the picture it links.
+        .or_else(|| (!row.link.is_empty() && page.as_deref() == Some(&row.link)).then(|| row.artist.clone()))
+        .unwrap_or_default();
+
+    let dir = folder(settings, board);
+    tokio::fs::create_dir_all(&dir).await?;
+    let temp = TempFile::beside(&dir);
+    tokio::fs::copy(downloaded, temp.path()).await?;
+    let size = image_size(temp.path(), kind);
+    let old = row.pick.as_ref().map(|pick| PathBuf::from(&pick.path));
+    let path = path_for(settings, &dir, face, &artist, kind.extension(), old.as_deref());
+    tokio::fs::rename(temp.path(), &path).await?;
+    temp.keep();
+    if let Some(old) = old.filter(|old| *old != path) {
+        ignore_missing(tokio::fs::remove_file(old).await)?;
+    }
+    Ok(PickedArt {
+        path: path.to_string_lossy().into_owned(),
+        artist,
+        url: Some(image_url).filter(|url| is_web_url(url)).map(str::to_owned),
+        page,
+        size,
+        print: size.map(PrintSize::of),
+    })
+}
+
+/// The row's pick, credited to `artist`, and its file renamed to match.
+pub async fn credit(settings: &Settings, row: &BoardRow, artist: &str) -> Result<PickedArt> {
+    let face = face_of(row)?;
+    let pick = row
+        .pick
+        .clone()
+        .ok_or_else(|| Error::Other(format!("{} has no art yet", face.name)))?;
+    let artist = artist.trim();
+    let old = PathBuf::from(&pick.path);
+    let dir = old.parent().unwrap_or(Path::new("."));
+    let extension = old.extension().unwrap_or_default().to_string_lossy();
+    let path = path_for(settings, dir, face, artist, &extension, Some(&old));
+    if path != old {
+        ignore_missing(tokio::fs::rename(&old, &path).await)?;
+    }
+    Ok(PickedArt {
+        path: path.to_string_lossy().into_owned(),
+        artist: artist.to_owned(),
+        ..pick
+    })
+}
+
+fn face_of(row: &BoardRow) -> Result<&RowFace> {
+    row.face
+        .as_ref()
+        .ok_or_else(|| Error::Other(format!("No card is called {}: correct its name first", row.name)))
+}
+
+/// A file the user moved or deleted is theirs to miss.
+fn ignore_missing(result: std::io::Result<()>) -> Result<()> {
+    match result {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
+}
+
+fn folder(settings: &Settings, board: &Board) -> PathBuf {
+    let dir = output_dir_for(Some(&board.title), settings);
+    if settings.source_folders {
+        dir.join(FOLDER)
+    } else {
+        dir
+    }
+}
+
+/// Where the face's art by `artist` goes: never over a file but `old`, the
+/// one it replaces, whatever the settings say. Two of a deck's rows can be
+/// the same printing, each with art of its own.
+fn path_for(
+    settings: &Settings,
+    dir: &Path,
+    face: &RowFace,
+    artist: &str,
+    extension: &str,
+    old: Option<&Path>,
+) -> PathBuf {
+    let stem = file_stem(
+        &settings.naming,
+        &NameParts {
+            name: &face.name,
+            artist: if artist.is_empty() { UNKNOWN_ARTIST } else { artist },
+            set: &face.set,
+            number: &face.number,
+        },
+    );
+    let overwrite = old == Some(dir.join(format!("{stem}.{extension}")).as_path());
+    PathReserver::default().reserve(dir, &stem, extension, overwrite)
+}
+
+/// Who made the art on a page, where its address says: the account it's
+/// posted under.
+pub fn artist_from_page(page: &str) -> Option<String> {
+    let url = Url::parse(page).ok()?;
+    let host = url.host_str()?.trim_start_matches("www.");
+    let path: Vec<&str> = url.path_segments()?.collect();
+    let artist = match (host, path.as_slice()) {
+        ("deviantart.com", [user, "art", ..]) => user,
+        ("x.com" | "twitter.com", [user, "status", ..]) => user,
+        ("bsky.app", ["profile", user, "post", ..]) => user,
+        _ => host
+            .strip_suffix(".artstation.com")
+            .filter(|user| !user.starts_with("cdn") && !user.contains('.'))?,
+    };
+    Some(artist)
+        // A Bluesky account without a name of its own.
+        .filter(|artist| !artist.is_empty() && !artist.starts_with("did:"))
+        .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::themed::wishlist::{Idea, Wish};
+
+    fn row() -> BoardRow {
+        BoardRow {
+            card: 0,
+            name: "Sol Ring".into(),
+            quantity: 1,
+            face: Some(RowFace {
+                name: "Sol Ring".into(),
+                set: "TRC".into(),
+                number: "499".into(),
+                index: 0,
+                split_half: false,
+            }),
+            nickname: "The Triforce".into(),
+            from: String::new(),
+            idea: Idea::Decided,
+            wishes: vec![Wish::named("Triforce")],
+            notes: String::new(),
+            link: String::new(),
+            artist: String::new(),
+            pick: None,
+        }
+    }
+
+    fn png(dir: &Path, name: &str, width: u32, height: u32) -> PathBuf {
+        let path = dir.join(name);
+        image::RgbImage::new(width, height).save(&path).unwrap();
+        path
+    }
+
+    fn setup(dir: &Path) -> (Settings, Board) {
+        let settings = Settings {
+            output_dir: dir.join("out").to_string_lossy().into_owned(),
+            naming: "NAME (ARTIST) [SET] {NUMBER}".into(),
+            list_folders: true,
+            source_folders: true,
+            // A run may replace files of the same name; a pick doesn't.
+            overwrite: true,
+            ..Settings::default()
+        };
+        let board = Board {
+            title: "Hyrule".into(),
+            ..Board::default()
+        };
+        (settings, board)
+    }
+
+    #[tokio::test]
+    async fn saves_replaces_and_credits_a_pick() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, board) = setup(dir.path());
+        let folder = dir.path().join("out").join("Hyrule").join("themed");
+        let path = |name: &str| folder.join(name).to_string_lossy().into_owned();
+        let page = "https://www.deviantart.com/jane/art/Triforce-1";
+        let first = png(dir.path(), "first.png", 1256, 1839);
+
+        let mut row = row();
+        let pick = save_pick(
+            &settings,
+            &board,
+            &row,
+            &first,
+            "https://cdn.example.com/1.png",
+            Some(page),
+        )
+        .await
+        .unwrap();
+        assert_eq!(pick.path, path("Sol Ring (jane) [TRC] {499}.png"));
+        assert_eq!((pick.artist.as_str(), pick.page.as_deref()), ("jane", Some(page)));
+        assert_eq!(pick.url.as_deref(), Some("https://cdn.example.com/1.png"));
+        assert_eq!(
+            pick.print,
+            Some(PrintSize {
+                dpi: 600,
+                quality: PrintQuality::Good
+            })
+        );
+        assert!(first.exists());
+
+        // Another row for the same printing leaves the first's file alone.
+        let other = save_pick(&settings, &board, &row, &first, "blob:https://x/1", Some(page))
+            .await
+            .unwrap();
+        assert_eq!(other.path, path("Sol Ring (jane) [TRC] {499} (1).png"));
+        assert_eq!(other.url, None);
+
+        // A new pick takes the place of its old one.
+        row.pick = Some(pick.clone());
+        let second = png(dir.path(), "second.png", 200, 100);
+        let pick = save_pick(&settings, &board, &row, &second, "https://cdn.example.com/2.png", None)
+            .await
+            .unwrap();
+        assert_eq!(pick.path, path("Sol Ring (Unknown Artist) [TRC] {499}.png"));
+        assert_eq!(pick.artist, "");
+        assert_eq!(pick.print.unwrap().quality, PrintQuality::Small);
+        assert!(!Path::new(&row.pick.unwrap().path).exists());
+
+        row.pick = Some(pick.clone());
+        let credited = credit(&settings, &row, " Mary Major ").await.unwrap();
+        assert_eq!(credited.path, path("Sol Ring (Mary Major) [TRC] {499}.png"));
+        assert_eq!(credited.artist, "Mary Major");
+        assert!(Path::new(&credited.path).exists() && !Path::new(&pick.path).exists());
+        // Credited to the same artist again, it keeps its name.
+        row.pick = Some(credited.clone());
+        assert_eq!(credit(&settings, &row, "Mary Major").await.unwrap(), credited);
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+    }
+
+    #[tokio::test]
+    async fn turns_down_what_it_cant_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, board) = setup(dir.path());
+        let text = dir.path().join("page.html");
+        std::fs::write(&text, "<!doctype html>").unwrap();
+        let save = |row: BoardRow| {
+            let (settings, board, text) = (settings.clone(), board.clone(), text.clone());
+            async move {
+                save_pick(&settings, &board, &row, &text, "https://example.com/", None)
+                    .await
+                    .unwrap_err()
+                    .to_string()
+            }
+        };
+        assert!(save(row()).await.contains("isn't a JPEG, PNG or WebP"));
+        let unknown = BoardRow { face: None, ..row() };
+        assert!(save(unknown).await.contains("correct its name first"));
+        assert!(!dir.path().join("out").exists());
+    }
+
+    #[tokio::test]
+    async fn takes_the_lists_credit_for_the_picture_it_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, board) = setup(dir.path());
+        let image = png(dir.path(), "a.png", 10, 10);
+        let row = BoardRow {
+            link: "https://example.com/art".into(),
+            artist: "Jane Doe".into(),
+            ..row()
+        };
+        for (page, artist) in [
+            ("https://example.com/art", "Jane Doe"),
+            ("https://example.com/other", ""),
+        ] {
+            let pick = save_pick(&settings, &board, &row, &image, "https://example.com/a.png", Some(page))
+                .await
+                .unwrap();
+            assert_eq!(pick.artist, artist);
+        }
+    }
+
+    #[test]
+    fn judges_the_side_that_stretches_most() {
+        let dpi = |width, height| PrintSize::of(ImageSize { width, height }).dpi;
+        assert_eq!(dpi(2512, 1839), 1200);
+        assert_eq!(dpi(5024, 1839), 1200);
+        assert_eq!(dpi(628, 1839), 300);
+        assert_eq!(dpi(0, 0), 0);
+    }
+
+    #[test]
+    fn reads_the_artist_from_the_address() {
+        let artist = |page: &str| artist_from_page(page).unwrap_or_default();
+        assert_eq!(artist("https://www.deviantart.com/jane/art/Triforce-1"), "jane");
+        assert_eq!(artist("https://jane.artstation.com/projects/abc"), "jane");
+        assert_eq!(artist("https://x.com/jane/status/123?s=20"), "jane");
+        assert_eq!(
+            artist("https://bsky.app/profile/jane.bsky.social/post/3k"),
+            "jane.bsky.social"
+        );
+        for page in [
+            "https://www.deviantart.com/search?q=art",
+            "https://www.artstation.com/artwork/abc",
+            "https://cdna.artstation.com/p/1.jpg",
+            "https://bsky.app/profile/did:plc:abc/post/3k",
+            "https://example.com/jane/art/1",
+            "nonsense",
+        ] {
+            assert_eq!(artist(page), "", "{page}");
+        }
+    }
+}

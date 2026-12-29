@@ -398,7 +398,7 @@ pub fn new_id() -> String {
 }
 
 /// Whether `id` is one Card Anvil accepts, and so safe in a file name.
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id
             .bytes()

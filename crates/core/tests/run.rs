@@ -17,6 +17,10 @@ use mtg_art_core::{
     scryfall::{search, SearchOptions, Unique},
     secret_lair::{self, ListMeta, ListedDrop, SecretLairList},
     settings::{FullCardMode, Settings, SourceMode, TokenImport},
+    themed::{
+        board::{self, Board},
+        wishlist,
+    },
 };
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
@@ -2919,4 +2923,78 @@ async fn asks_scryfall_for_tokens_the_card_data_lacks() {
     assert_eq!(asked, Some(vec!["Construct (TDOM) 14".to_owned()]));
     assert_eq!(added, [(2, "Construct (TDOM) 14".to_owned())]);
     assert_eq!((summary.jobs, summary.done), (2, 2), "{events:?}");
+}
+
+/// What of a board's rows the lookup decides: each one's face, by name.
+fn board_faces(board: &Board) -> Vec<(&str, Option<&str>)> {
+    board
+        .rows
+        .iter()
+        .map(|row| (row.name.as_str(), row.face.as_ref().map(|face| face.name.as_str())))
+        .collect()
+}
+
+#[tokio::test]
+async fn builds_a_themed_board_from_the_card_data() {
+    let servers = Servers::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let data = tokens_setup(&servers, dir.path(), Duration::ZERO).await;
+    let list = wishlist::read(
+        "Card Name\tSet\tNickname\n\
+         Lightning Bolt\tLEA\tDin's Fire\n\
+         Agadeem's Awakening\t\tShadow Temple // Bottom of the Well\n",
+    )
+    .unwrap();
+    let cards = data.current();
+    let board = board::build(&servers.http(), cards.as_deref(), &Settings::default(), list).await;
+    assert_eq!(
+        board_faces(&board),
+        [
+            ("Lightning Bolt", Some("Lightning Bolt")),
+            ("Agadeem's Awakening", Some("Agadeem's Awakening")),
+            ("Agadeem's Awakening", Some("Agadeem, the Undercrypt")),
+        ]
+    );
+    assert_eq!(board.rows[0].face.as_ref().unwrap().set, "LEA");
+    assert_eq!(board.rows[2].nickname, "Bottom of the Well");
+}
+
+#[tokio::test]
+async fn asks_scryfall_for_a_themed_boards_other_cards_and_keeps_unknown_ones() {
+    let servers = Servers::start().await;
+    // All in one request, by name.
+    Mock::given(method("POST"))
+        .and(path("/cards/collection"))
+        .and(body_partial_json(json!({ "identifiers": [
+            { "name": "Karn, Scion of Urza" }, { "name": "Bonecrusher Gaint" }, { "name": "Nobody" },
+        ] })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [servers.card("Karn")],
+            "not_found": [{ "name": "Bonecrusher Gaint" }, { "name": "Nobody" }],
+        })))
+        .expect(1)
+        .mount(&servers.scryfall)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/cards/named"))
+        .and(query_param("fuzzy", "Bonecrusher Gaint"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(servers.card("Bonecrusher")))
+        .mount(&servers.scryfall)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/cards/named"))
+        .and(query_param("fuzzy", "Nobody"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({ "object": "error" })))
+        .mount(&servers.scryfall)
+        .await;
+    let list = wishlist::read("Karn, Scion of Urza\nBonecrusher Gaint\nNobody\n").unwrap();
+    let board = board::build(&servers.http(), None, &Settings::default(), list).await;
+    assert_eq!(
+        board_faces(&board),
+        [
+            ("Karn, Scion of Urza", Some("Karn, Scion of Urza")),
+            ("Bonecrusher Gaint", Some("Bonecrusher Giant")),
+            ("Nobody", None),
+        ]
+    );
 }
