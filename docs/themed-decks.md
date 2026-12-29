@@ -189,10 +189,12 @@ Each gets a limiter of its own in `http::Http`, like every other site.
 - [x] `core`: build a board, a row for each face, and keep it on disk
 - [x] `core`: build each site's search
 - [x] `core`: save a pick, with its artist, page and size
-- [ ] `desktop`: commands, and the finder window saving to a board
-- [ ] `desktop`: the board
-- [ ] Send a board to Card Anvil, and write its credits list
-- [ ] README, `AGENTS.md` and screenshots
+- [x] `desktop`: commands, and the finder window saving to a board
+- [x] `desktop`: the board
+- [x] Send a board to Card Anvil, and write its credits list
+- [ ] Correct a card's name on the board; today the list is corrected and the deck started again
+- [ ] Try it in the real app: the finder window saving to a board, and Card Anvil taking one
+- [ ] README and screenshots (the header has a new button)
 
 **2. Search for the user:** Danbooru, Wallhaven, Safebooru.org and DeviantArt for every row; choose
 from small pictures; the same picture on two sites shown once; words to leave out.
@@ -206,6 +208,7 @@ one card's copies (six Forests with six pictures), and suggesting ideas for card
 
 ## Open questions
 
-- Where the board goes in the window. The left panel's four tabs already fill its 400 pixels, and a
-  board needs the width of the run table.
+- Whether **Themed decks** in the header, which shows the boards in place of the downloader, is the
+  right way in. A fifth tab doesn't fit the left panel's 400 pixels, and a board needs the whole
+  window's width.
 - Whether Card Anvil's inbox should take an artist to credit and a nickname.

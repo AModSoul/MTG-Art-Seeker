@@ -9,6 +9,7 @@ import { mocked, sb } from "storybook/test";
 import { allDecks } from "../src/__fixtures__/decks.ts";
 import { cardData, presets } from "../src/__fixtures__/run.ts";
 import { defaultSettings, installedCardAnvil } from "../src/__fixtures__/settings.ts";
+import { hyrule } from "../src/__fixtures__/themed.ts";
 import { api } from "../src/api.ts";
 import {
   closeWindow,
@@ -21,6 +22,7 @@ import {
 } from "../src/appWindow.ts";
 import { useCardAnvil, useInput, useLayout, useRun, useSettings } from "../src/store.ts";
 import { system } from "../src/theme.ts";
+import { useThemed } from "../src/themedStore.ts";
 
 // Storybook has no Tauri backend, so every module that reaches it is mocked.
 // Each export becomes a spy; the defaults below make the app behave as if the
@@ -70,6 +72,16 @@ const preview: Preview = {
     ]);
     mocked(api.saveArtFrom).mockRejectedValue(new Error("No art in Storybook"));
     mocked(api.openFoundPage).mockResolvedValue();
+    mocked(api.listBoards).mockResolvedValue([]);
+    mocked(api.createBoard).mockResolvedValue(hyrule);
+    mocked(api.openBoard).mockResolvedValue(hyrule);
+    mocked(api.deleteBoard).mockResolvedValue();
+    mocked(api.editBoardRow).mockRejectedValue(new Error("No decks in Storybook"));
+    mocked(api.creditBoardRow).mockRejectedValue(new Error("No decks in Storybook"));
+    mocked(api.openBoardPage).mockResolvedValue();
+    mocked(api.boardCredits).mockResolvedValue("");
+    mocked(api.sendBoardToCardAnvil).mockResolvedValue({ outcome: "delivered", images: 1 });
+    mocked(api.findThemedArt).mockResolvedValue();
     // Saved art lives on disk, which Storybook can't read; show a local stand-in.
     mocked(convertFileSrc).mockReturnValue(PLACEHOLDER_ART);
     mocked(open).mockResolvedValue(null);
@@ -92,6 +104,7 @@ const preview: Preview = {
     useRun.setState(useRun.getInitialState(), true);
     useCardAnvil.setState(useCardAnvil.getInitialState(), true);
     useLayout.setState(useLayout.getInitialState(), true);
+    useThemed.setState(useThemed.getInitialState(), true);
     useSettings.setState({ ...useSettings.getInitialState(), settings: defaultSettings }, true);
   },
 };

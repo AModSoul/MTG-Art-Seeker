@@ -76,6 +76,31 @@ pub struct RowFace {
     pub split_half: bool,
 }
 
+/// What the user can change of a [`BoardRow`]: whatever is given.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, TS)]
+#[serde(default, rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct RowEdit {
+    pub nickname: Option<String>,
+    pub idea: Option<Idea>,
+    pub wishes: Option<Vec<Wish>>,
+}
+
+impl BoardRow {
+    pub fn apply(&mut self, edit: RowEdit) {
+        if let Some(nickname) = edit.nickname {
+            nickname.trim().clone_into(&mut self.nickname);
+        }
+        if let Some(idea) = edit.idea {
+            self.idea = idea;
+        }
+        if let Some(mut wishes) = edit.wishes {
+            wishes.retain(|wish| !wish.name.trim().is_empty());
+            self.wishes = wishes;
+        }
+    }
+}
+
 /// Starts a board from `list`, with each card's printing looked up: in the
 /// card data, and what that doesn't have, on Scryfall. A card neither knows
 /// keeps its row.
@@ -448,6 +473,26 @@ mod tests {
         let rows = rows(wish("Sol Rign", "Triforce"), None);
         assert_eq!((rows.len(), rows[0].face.clone()), (1, None));
         assert_eq!(rows[0].name, "Sol Rign");
+    }
+
+    #[test]
+    fn changes_only_what_an_edit_gives() {
+        let mut row = rows(wish("Sol Ring", "Triforce"), None).remove(0);
+        row.apply(RowEdit {
+            nickname: Some(" Tingle Tuner ".into()),
+            ..RowEdit::default()
+        });
+        assert_eq!((row.nickname.as_str(), row.wishes.len()), ("Tingle Tuner", 1));
+        row.apply(RowEdit {
+            idea: Some(Idea::KeepOriginal),
+            wishes: Some(vec![Wish::named(" "), Wish::named("Tuner")]),
+            ..RowEdit::default()
+        });
+        assert_eq!(
+            (row.idea, row.wishes.as_slice()),
+            (Idea::KeepOriginal, &[Wish::named("Tuner")][..])
+        );
+        assert_eq!(row.nickname, "Tingle Tuner");
     }
 
     #[test]

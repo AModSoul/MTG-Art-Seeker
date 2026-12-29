@@ -1,0 +1,377 @@
+import {
+  Badge,
+  Box,
+  Button,
+  Center,
+  Flex,
+  Heading,
+  HStack,
+  IconButton,
+  Image,
+  Input,
+  Spacer,
+  Stack,
+  Text,
+} from "@chakra-ui/react";
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { useState } from "react";
+import {
+  LuArrowLeft,
+  LuCopy,
+  LuEllipsis,
+  LuExternalLink,
+  LuFolderOpen,
+  LuImage,
+  LuImageOff,
+  LuSearch,
+  LuSend,
+} from "react-icons/lu";
+
+import { api } from "@/api";
+import type { Board } from "@/bindings/Board";
+import type { BoardRow } from "@/bindings/BoardRow";
+import type { PickedArt } from "@/bindings/PickedArt";
+import type { PrintQuality } from "@/bindings/PrintQuality";
+import type { ThemedSite } from "@/bindings/ThemedSite";
+import { showError } from "@/notify";
+import { useCardAnvil } from "@/store";
+import {
+  closeBoard,
+  copyCredits,
+  creditRow,
+  editRow,
+  findThemedArt,
+  openBoardPage,
+  sendBoard,
+} from "@/themedStore";
+import { findOption, type Option } from "@/utils/options";
+import { EmptyState } from "@mtg-art/ui/empty-state";
+import { MenuContent, MenuItem, MenuRoot, MenuTrigger } from "@mtg-art/ui/menu";
+import { ScrollArea } from "@mtg-art/ui/scroll-area";
+import { SegmentedControl } from "@mtg-art/ui/segmented-control";
+import { Tooltip } from "@mtg-art/ui/tooltip";
+
+/** Where to look, in the order they're offered. */
+const SITES: Option<ThemedSite>[] = [
+  { value: "googleImages", label: "Google Images" },
+  { value: "googleImagesBefore", label: "Google Images, before July 2022" },
+  { value: "artstation", label: "ArtStation" },
+  { value: "deviantart", label: "DeviantArt" },
+  { value: "pixiv", label: "Pixiv" },
+  { value: "danbooru", label: "Danbooru" },
+  { value: "wallhaven", label: "Wallhaven" },
+];
+
+type Filter = "find" | "picked" | "all";
+
+/** Whether a row still needs art. */
+function isWanting(row: BoardRow): boolean {
+  return row.pick === null && row.idea !== "keepOriginal";
+}
+
+/** A themed deck: a row for each picture it needs, to look for it and see what was picked. */
+export function ThemedBoard({ board }: { board: Board }) {
+  const [filter, setFilter] = useState<Filter>("all");
+  const sending = useCardAnvil((state) => state.sending > 0);
+  const wanting = board.rows.filter(isWanting).length;
+  const picked = board.rows.filter((row) => row.pick !== null).length;
+  const filters: Option<Filter>[] = [
+    { value: "all", label: `All ${board.rows.length}` },
+    { value: "find", label: `To find ${wanting}` },
+    { value: "picked", label: `Picked ${picked}` },
+  ];
+  // Kept with its place on the board, which is how a row is named to the Rust side.
+  const rows = board.rows
+    .map((row, at) => ({ row, at }))
+    .filter(
+      ({ row }) => filter === "all" || (filter === "find" ? isWanting(row) : row.pick !== null),
+    );
+
+  return (
+    <Flex direction="column" h="full">
+      <HStack px="5" py="3" gap="3" borderBottomWidth="1px" flexWrap="wrap">
+        <Tooltip content="All themed decks">
+          <IconButton
+            size="sm"
+            variant="ghost"
+            aria-label="Back to all themed decks"
+            onClick={closeBoard}
+          >
+            <LuArrowLeft />
+          </IconButton>
+        </Tooltip>
+        <Heading as="h2" size="md" truncate>
+          {board.title || "Untitled deck"}
+        </Heading>
+        {board.theme.name && <Text color="fg.muted">{board.theme.name}</Text>}
+        <Spacer />
+        <SegmentedControl
+          size="sm"
+          aria-label="Which cards to show"
+          value={filter}
+          items={filters}
+          onValueChange={(event) => {
+            const chosen = findOption(filters, event.value);
+            if (chosen) setFilter(chosen);
+          }}
+        />
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={picked === 0}
+          onClick={() => void copyCredits()}
+        >
+          <LuCopy /> Copy credits
+        </Button>
+        <Button
+          size="sm"
+          disabled={picked === 0}
+          loading={sending}
+          onClick={() => void sendBoard()}
+        >
+          <LuSend /> Send to Card Anvil
+        </Button>
+      </HStack>
+      {rows.length === 0 ? (
+        <EmptyState
+          icon={<LuImage />}
+          title={filter === "find" ? "Every card has its art" : "No art picked yet"}
+        />
+      ) : (
+        <ScrollArea flex="1" minH="0">
+          <Box as="ul" listStyleType="none">
+            {rows.map(({ row, at }) => (
+              <ThemedRow key={at} row={row} at={at} />
+            ))}
+          </Box>
+        </ScrollArea>
+      )}
+    </Flex>
+  );
+}
+
+/** One card: what it's reskinned as, its picked art, and where to look for more. */
+function ThemedRow({ row, at }: { row: BoardRow; at: number }) {
+  const card = row.face?.name ?? row.name;
+  const name = row.nickname || card;
+  return (
+    <Flex as="li" gap="4" px="5" py="3" borderBottomWidth="1px" align="start">
+      <Art row={row} name={name} />
+      <Stack gap="1" w="72" flexShrink="0" minW="0">
+        <Text fontWeight="medium">{name}</Text>
+        <Text fontSize="sm" color="fg.muted">
+          {row.nickname ? card : null}
+          {row.quantity > 1 && ` × ${row.quantity}`}
+        </Text>
+        <HStack gap="2" flexWrap="wrap">
+          {row.idea === "undecided" && <Badge>Not decided</Badge>}
+          {row.from && (
+            <Text fontSize="xs" color="fg.muted">
+              {row.from}
+            </Text>
+          )}
+        </HStack>
+      </Stack>
+      <Stack gap="2" flex="1" minW="0">
+        {row.face === null ? (
+          <Text fontSize="sm" color="fg.warning">
+            No card has this name. Correct it in your list, and start the deck again.
+          </Text>
+        ) : row.idea === "keepOriginal" ? (
+          <Text fontSize="sm" color="fg.muted">
+            Keeps Magic's own art.
+          </Text>
+        ) : (
+          <Search row={row} at={at} name={name} />
+        )}
+        {row.pick && <Picked key={row.pick.path} pick={row.pick} at={at} name={name} />}
+        {row.notes && (
+          <Text fontSize="sm" color="fg.muted" lineClamp={3} whiteSpace="pre-line">
+            {row.notes}
+          </Text>
+        )}
+      </Stack>
+      <RowMenu row={row} at={at} name={name} />
+    </Flex>
+  );
+}
+
+function Art({ row, name }: { row: BoardRow; name: string }) {
+  return (
+    <Center w="36" h="24" flexShrink="0" rounded="md" overflow="hidden" bg="bg.subtle">
+      {row.pick ? (
+        <Image
+          src={convertFileSrc(row.pick.path)}
+          alt={`The art picked for ${name}`}
+          w="full"
+          h="full"
+          objectFit="cover"
+          loading="lazy"
+        />
+      ) : (
+        <Box color="fg.subtle" aria-hidden>
+          <LuImageOff />
+        </Box>
+      )}
+    </Center>
+  );
+}
+
+/** What to look for, starting from the row's first wish, and where. */
+function Search({ row, at, name }: { row: BoardRow; at: number; name: string }) {
+  const [wish, setWish] = useState(row.wishes[0]?.name ?? "");
+  const names = new Set(row.wishes.flatMap((other) => [other.name, ...other.aliases]));
+  const others = [...names].filter((other) => other !== wish);
+  return (
+    <Stack gap="1">
+      <HStack gap="2">
+        <Input
+          size="sm"
+          maxW="md"
+          value={wish}
+          aria-label={`What to look for, for ${name}`}
+          placeholder="What should the art show?"
+          onChange={(event) => setWish(event.target.value)}
+        />
+        {/* Only mounted while open: a deck has a hundred of these. */}
+        <MenuRoot
+          lazyMount
+          unmountOnExit
+          onSelect={(event) => {
+            const site = findOption(SITES, event.value);
+            if (site) void findThemedArt(at, wish, site);
+          }}
+        >
+          <MenuTrigger asChild>
+            <Button
+              size="sm"
+              variant={row.pick ? "outline" : "subtle"}
+              disabled={!wish.trim()}
+              aria-label={`Find art for ${name}`}
+            >
+              <LuSearch /> Find art
+            </Button>
+          </MenuTrigger>
+          <MenuContent>
+            {SITES.map((site) => (
+              <MenuItem key={site.value} value={site.value}>
+                {site.label}
+              </MenuItem>
+            ))}
+          </MenuContent>
+        </MenuRoot>
+      </HStack>
+      {others.length > 0 && (
+        <HStack gap="1" flexWrap="wrap">
+          <Text fontSize="xs" color="fg.muted">
+            Or:
+          </Text>
+          {others.map((other) => (
+            <Button key={other} size="2xs" variant="ghost" onClick={() => setWish(other)}>
+              {other}
+            </Button>
+          ))}
+        </HStack>
+      )}
+    </Stack>
+  );
+}
+
+const QUALITY: Record<PrintQuality, { palette: string; label: string; tip: string }> = {
+  good: {
+    palette: "green",
+    label: "Prints well",
+    tip: "Sharp in a normal card's art box.",
+  },
+  usable: {
+    palette: "yellow",
+    label: "Usable",
+    tip: "A little soft in a normal card's art box. A larger copy would print better.",
+  },
+  small: {
+    palette: "orange",
+    label: "Small",
+    tip: "Blurry in a normal card's art box. Look for a larger copy, or enlarge it.",
+  },
+};
+
+/** The picked art's artist, to correct, and how it would print. */
+function Picked({ pick, at, name }: { pick: PickedArt; at: number; name: string }) {
+  const [artist, setArtist] = useState(pick.artist);
+  const quality = pick.print && QUALITY[pick.print.quality];
+
+  function save() {
+    if (artist.trim() !== pick.artist) void creditRow(at, artist);
+  }
+
+  return (
+    <HStack gap="2" flexWrap="wrap">
+      <Input
+        size="sm"
+        maxW="56"
+        value={artist}
+        aria-label={`Who made the art for ${name}`}
+        placeholder="Artist not known"
+        onChange={(event) => setArtist(event.target.value)}
+        onBlur={save}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") save();
+        }}
+      />
+      {pick.size && (
+        <Text fontSize="sm" color="fg.muted" fontVariantNumeric="tabular-nums">
+          {pick.size.width} × {pick.size.height}
+        </Text>
+      )}
+      {pick.print && quality && (
+        <Tooltip content={quality.tip}>
+          <Badge colorPalette={quality.palette} variant="subtle" tabIndex={0}>
+            {quality.label}, {pick.print.dpi} DPI
+          </Badge>
+        </Tooltip>
+      )}
+    </HStack>
+  );
+}
+
+async function reveal(path: string) {
+  try {
+    await api.revealFile(path);
+  } catch (error) {
+    showError("Couldn't show the file", error);
+  }
+}
+
+/** What else can be done with a row. */
+function RowMenu({ row, at, name }: { row: BoardRow; at: number; name: string }) {
+  const { pick } = row;
+  const keepsOriginal = row.idea === "keepOriginal";
+
+  return (
+    <MenuRoot lazyMount unmountOnExit>
+      <MenuTrigger asChild>
+        <IconButton size="sm" variant="ghost" aria-label={`More for ${name}`}>
+          <LuEllipsis />
+        </IconButton>
+      </MenuTrigger>
+      <MenuContent>
+        {pick && (
+          <MenuItem value="reveal" onClick={() => void reveal(pick.path)}>
+            <LuFolderOpen /> Show in its folder
+          </MenuItem>
+        )}
+        {pick?.page && (
+          <MenuItem value="page" onClick={() => void openBoardPage(at)}>
+            <LuExternalLink /> Open the page it's from
+          </MenuItem>
+        )}
+        <MenuItem
+          value="original"
+          onClick={() => void editRow(at, { idea: keepsOriginal ? "undecided" : "keepOriginal" })}
+        >
+          <LuImage /> {keepsOriginal ? "Find other art for it" : "Keep Magic's own art"}
+        </MenuItem>
+      </MenuContent>
+    </MenuRoot>
+  );
+}

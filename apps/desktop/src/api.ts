@@ -4,6 +4,9 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 
 import type { ArtSource } from "@/bindings/ArtSource";
+import type { Board } from "@/bindings/Board";
+import type { BoardRow } from "@/bindings/BoardRow";
+import type { BoardSummary } from "@/bindings/BoardSummary";
 import type { CardAnvilSend } from "@/bindings/CardAnvilSend";
 import type { CardAnvilStatus } from "@/bindings/CardAnvilStatus";
 import type { CardDataStatus } from "@/bindings/CardDataStatus";
@@ -14,10 +17,14 @@ import type { ListFile } from "@/bindings/ListFile";
 import type { ParsedList } from "@/bindings/ParsedList";
 import type { PresetInfo } from "@/bindings/PresetInfo";
 import type { RunEvent } from "@/bindings/RunEvent";
+import type { RowEdit } from "@/bindings/RowEdit";
 import type { RunInput } from "@/bindings/RunInput";
 import type { SavedFile } from "@/bindings/SavedFile";
 import type { Site } from "@/bindings/Site";
 import type { Settings } from "@/bindings/Settings";
+import type { Theme } from "@/bindings/Theme";
+import type { ThemedEvent } from "@/bindings/ThemedEvent";
+import type { ThemedSite } from "@/bindings/ThemedSite";
 
 export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
@@ -89,5 +96,39 @@ export const api = {
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     channel.onmessage = onEvent;
     return invoke<number>("start_run", { input, settings, onEvent: channel });
+  },
+
+  /** The themed decks the user has, the last changed first. */
+  listBoards: () => invoke<BoardSummary[]>("list_boards"),
+  /** Starts a themed deck from a wish list: a spreadsheet's cells, JSON or a card list. A
+   * `title` or `theme` left blank is the list's own. */
+  createBoard: (text: string, title: string, theme: Theme, settings: Settings) =>
+    invoke<Board>("create_board", { text, title, theme, settings }),
+  openBoard: (id: string) => invoke<Board>("open_board", { id }),
+  /** Forgets a themed deck; its art stays. */
+  deleteBoard: (id: string) => invoke<void>("delete_board", { id }),
+  editBoardRow: (board: string, row: number, edit: RowEdit) =>
+    invoke<BoardRow>("edit_board_row", { board, row, edit }),
+  /** Credits a row's art to `artist`, and renames its file to match. */
+  creditBoardRow: (board: string, row: number, artist: string, settings: Settings) =>
+    invoke<BoardRow>("credit_board_row", { board, row, artist, settings }),
+  openBoardPage: (board: string, row: number) => invoke<void>("open_board_page", { board, row }),
+  /** Who made each picture picked for a deck, and where it's from. */
+  boardCredits: (id: string) => invoke<string>("board_credits", { id }),
+  sendBoardToCardAnvil: (id: string, settings: Settings) =>
+    invoke<CardAnvilSend>("send_board_to_card_anvil", { id, settings }),
+
+  /** Opens `site`, in a window of its own, searching for `wish` to be the art of a row. What
+   * becomes of each image the user saves there arrives on `onEvent`. */
+  findThemedArt: (
+    board: string,
+    row: number,
+    wish: string,
+    site: ThemedSite,
+    settings: Settings,
+    onEvent: (event: ThemedEvent) => void,
+  ) => {
+    const channel = new Channel<ThemedEvent>(onEvent);
+    return invoke<void>("find_themed_art", { board, row, wish, site, settings, onEvent: channel });
   },
 };

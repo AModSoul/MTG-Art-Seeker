@@ -82,8 +82,15 @@ The Tauri crate embeds `apps/desktop/dist`, so `pnpm --filter desktop build` onc
   doesn't accept is only saved if the user says so. Its pages get no capabilities: `capabilities/`
   names only `main`.
 - **Art from anywhere but MTGPics and Scryfall goes through `verify`**, which checks it's Scryfall's
-  art and larger. Tune its thresholds with `cargo run --release -p mtg-art-core --example verify`
+  art and larger. The one exception is a themed deck's art, which is meant to be something else:
+  the user picks each image, `themed::save` keeps it apart from a run's, and it's never written to
+  the `history`, so an ordinary run can't get it. Tune the thresholds with `cargo run --release -p mtg-art-core --example verify`
   on real images kept outside the repo; the tests use generated ones.
+- **A themed deck's board on disk is the one truth.** `themed` turns a wish list into a board, a row
+  for each picture a deck needs; `docs/themed-decks.md` is its plan. The user can be typing in the
+  main window while an image lands from the finder window, so the commands in
+  `apps/desktop/src-tauri/src/themed.rs` each read the board, change it and save it under one lock,
+  and the front end shows the row that comes back.
 - **Types the front end reads derive `TS` with `#[ts(export)]`.** After changing one, run
   `pnpm bindings` and commit `apps/desktop/src/bindings`. Don't edit those files by hand.
 - **Tests don't touch the network.** Unit tests read saved pages in `crates/core/tests/fixtures`

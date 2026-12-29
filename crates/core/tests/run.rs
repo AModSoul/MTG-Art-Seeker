@@ -1407,7 +1407,7 @@ async fn offers_the_images_of_a_page_art_first() {
         image("missing.jpg", 2000, 1500),
         image("art.jpg", 1200, 900),
     ];
-    let found = manual::fetch_page_images(&http, &target, &images, None, dir.path())
+    let found = manual::fetch_page_images(&http, Some(&target), &images, None, dir.path())
         .await
         .unwrap();
 
@@ -1471,10 +1471,39 @@ async fn offers_the_images_of_a_page_art_first() {
     assert!(file.whole_card);
 
     // A page with nothing large enough has nothing to choose from.
-    let none = manual::fetch_page_images(&http, &target, &[image("avatar.jpg", 150, 150)], None, dir.path())
+    let none = manual::fetch_page_images(&http, Some(&target), &[image("avatar.jpg", 150, 150)], None, dir.path())
         .await
         .unwrap();
     assert!(none.is_empty());
+}
+
+/// A themed deck's art isn't the card's, so there's nothing to check it against.
+#[tokio::test]
+async fn offers_a_pages_images_largest_first_with_no_art_to_check_against() {
+    let servers = Servers::start().await;
+    for (name, width, height) in [("small.jpg", 700, 500), ("large.jpg", 900, 700)] {
+        Servers::image(&servers.cdn, &format!("/{name}"), &jpeg(&painting(width, height, 1))).await;
+    }
+    let images = ["small.jpg", "large.jpg", "gone.jpg"].map(|name| manual::PageImage {
+        url: format!("{}/{name}", servers.cdn.uri()),
+        width: 0,
+        height: 0,
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let found = manual::fetch_page_images(&servers.http(), None, &images, None, dir.path())
+        .await
+        .unwrap();
+    let seen: Vec<_> = found
+        .iter()
+        .map(|image| {
+            (
+                image.image_url.rsplit('/').next().unwrap(),
+                image.size.width,
+                image.doubt,
+            )
+        })
+        .collect();
+    assert_eq!(seen, [("large.jpg", 900, None), ("small.jpg", 700, None)]);
 }
 
 #[tokio::test]

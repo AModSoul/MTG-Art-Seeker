@@ -54,18 +54,22 @@ export function PageImagesDialog() {
         {shown && (
           <>
             <DialogHeader>
-              <DialogTitle>Choose {shown.face}'s art</DialogTitle>
+              <DialogTitle>
+                {shown.themed ? `Choose the art for ${shown.face}` : `Choose ${shown.face}'s art`}
+              </DialogTitle>
             </DialogHeader>
             <DialogBody>
               <Text color="fg.muted" mb="4">
-                The images on the page, largest first, with the ones that look like a larger copy of
-                Scryfall's art at the top.
+                {shown.themed
+                  ? "The images on the page, largest first."
+                  : "The images on the page, largest first, with the ones that look like a larger copy of Scryfall's art at the top."}
               </Text>
               <SimpleGrid minChildWidth="56" gap="4">
                 {shown.images.map((image, index) => (
                   <PageImageCard
                     key={image.path}
                     image={image}
+                    checked={!shown.themed}
                     onSave={() => void choosePageImage(index)}
                   />
                 ))}
@@ -84,7 +88,16 @@ export function PageImagesDialog() {
   );
 }
 
-function PageImageCard({ image, onSave }: { image: PageChoice; onSave: () => void }) {
+function PageImageCard({
+  image,
+  checked,
+  onSave,
+}: {
+  image: PageChoice;
+  /** Whether it was checked against the card's art, and so has a verdict. */
+  checked: boolean;
+  onSave: () => void;
+}) {
   const { palette, label } = verdictLook(image.doubt);
   const size = `${image.size.width} × ${image.size.height}`;
   return (
@@ -117,9 +130,11 @@ function PageImageCard({ image, onSave }: { image: PageChoice; onSave: () => voi
         <Text fontWeight="medium" fontVariantNumeric="tabular-nums">
           {size}
         </Text>
-        <Badge colorPalette={palette} variant="subtle">
-          {label}
-        </Badge>
+        {checked && (
+          <Badge colorPalette={palette} variant="subtle">
+            {label}
+          </Badge>
+        )}
       </HStack>
       <Tooltip content={image.host}>
         <Text fontSize="xs" color="fg.muted" truncate>

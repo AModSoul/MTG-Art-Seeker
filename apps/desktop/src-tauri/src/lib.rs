@@ -2,6 +2,7 @@
 //! shows what these report; finding and saving art all happens in the core.
 
 mod finder;
+mod themed;
 
 use std::{
     collections::HashMap,
@@ -25,12 +26,14 @@ use mtg_art_core::{
     manual::{self, Check, Destination, Doubt, Found, FoundEvent, Imported, PageCandidate, PageImage, Site, Target},
     mtgpics::Artists,
     presets::{presets, PresetInfo},
-    settings::{default_settings_path, Settings},
+    settings::{default_settings_path, ScryfallImage, Settings},
 };
 use tauri::{ipc::Channel, AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
+
+use themed::{Themed, ThemedSearch};
 
 /// How often the app checks whether Scryfall has published newer card data.
 const CARD_DATA_CHECK: Duration = Duration::from_secs(3 * 60 * 60);
@@ -49,8 +52,8 @@ struct AppState {
     next_run: AtomicU32,
     /// What recent runs saved, by run id.
     records: Mutex<HashMap<u32, RunRecord>>,
-    /// The face the finder window is looking for a larger copy of.
-    search: Mutex<Option<Search>>,
+    /// What the finder window is looking for.
+    search: Mutex<Option<Looking>>,
     /// Images the user saved that didn't look like a larger copy of the art,
     /// kept until they say whether to save them anyway, by token.
     doubtful: Mutex<HashMap<u32, (Search, finder::Saved, Doubt)>>,
@@ -65,6 +68,7 @@ struct AppState {
     /// Held while art is sent to Card Anvil, so one send waits for the last
     /// to be taken.
     card_anvil_sending: tokio::sync::Mutex<()>,
+    themed: Themed,
 }
 
 /// What a run in progress is told by the user.
@@ -113,15 +117,41 @@ struct Search {
     events: Channel<FoundEvent>,
 }
 
+/// What the finder window is looking for, which decides what becomes of an
+/// image the user saves in it.
+#[derive(Clone)]
+enum Looking {
+    /// A larger copy of a card's own art.
+    Copy(Box<Search>),
+    /// Art for a row of a themed deck.
+    Themed(ThemedSearch),
+}
+
 /// A page's images, downloaded for the user to choose the art from.
 struct Choices {
     token: u32,
-    search: Search,
+    search: Looking,
     page: Option<tauri::Url>,
     images: Vec<PageCandidate>,
 }
 
 impl Choices {
+    /// Keeps `images` for the user to choose from, and returns what names
+    /// them. An earlier page's, never chosen from, go.
+    fn offer(state: &AppState, search: Looking, page: Option<tauri::Url>, images: Vec<PageCandidate>) -> u32 {
+        let token = state.next_token.fetch_add(1, Ordering::Relaxed);
+        let replaced = lock(&state.choices).replace(Self {
+            token,
+            search,
+            page,
+            images,
+        });
+        if let Some(replaced) = replaced {
+            replaced.discard();
+        }
+        token
+    }
+
     /// Deletes the images.
     fn discard(self) {
         for image in self.images {
@@ -166,14 +196,19 @@ fn report(app: &AppHandle, search: &Search, event: FoundEvent) {
                 let _ = main.request_user_attention(Some(tauri::UserAttentionType::Informational));
             }
             // The user asked for the page's images, so they're shown at once.
-            FoundEvent::Choose { .. } => {
-                let _ = main.unminimize();
-                let _ = main.set_focus();
-            }
+            FoundEvent::Choose { .. } => attention(app),
             _ => {}
         }
     }
     let _ = search.events.send(event);
+}
+
+/// Brings the main window forward, for something the user asked it to show.
+fn attention(app: &AppHandle) {
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.unminimize();
+        let _ = main.set_focus();
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -354,13 +389,13 @@ async fn find_larger_copy(
         .await
         .map_err(|e| e.to_string())?;
     let title = format!("Find a larger copy of {} on {}", target.face.name, site.name());
-    *lock(&state.search) = Some(Search {
+    *lock(&state.search) = Some(Looking::Copy(Box::new(Search {
         run,
         job,
         target,
         site,
         events: on_event,
-    });
+    })));
     finder::open(&app, url, &title, on_saved, on_page).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -489,36 +524,38 @@ async fn choose_page_image(
     .ok_or("Those images are gone. Find the art on the page again.")?;
     let chosen = index.and_then(|index| choices.images.get(index as usize));
     if let Some(chosen) = chosen {
-        let event = match tauri::Url::parse(&chosen.image_url) {
-            Ok(image_url) => {
-                // The user saw what the check said of it, so it's saved as it is.
-                let saved = finder::Saved {
-                    image_url,
-                    page: choices.page.clone(),
-                    path: chosen.downloaded.clone(),
-                };
-                import_found(&state, &choices.search, &saved, Check::Seen(chosen.doubt)).await
-            }
-            Err(error) => FoundEvent::Failed {
-                message: error.to_string(),
-            },
+        let saved = finder::Saved {
+            image_url: tauri::Url::parse(&chosen.image_url).map_err(|e| e.to_string())?,
+            page: choices.page.clone(),
+            path: chosen.downloaded.clone(),
         };
-        report(&app, &choices.search, event);
+        match &choices.search {
+            Looking::Copy(search) => {
+                // The user saw what the check said of it, so it's saved as it is.
+                let event = import_found(&state, search, &saved, Check::Seen(chosen.doubt)).await;
+                report(&app, search, event);
+            }
+            Looking::Themed(search) => themed::on_saved(&app, search, &saved).await,
+        }
     }
     choices.discard();
     Ok(())
 }
 
 /// An image the user saved in the finder window: saved as the art of the face
-/// being looked for, if it's a larger copy of it.
+/// being looked for, if it's a larger copy of it, or as a themed deck's.
 fn on_saved(app: &AppHandle, saved: finder::Saved) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
         let search = lock(&state.search).clone();
-        let Some(search) = search else {
-            let _ = std::fs::remove_file(&saved.path);
-            return;
+        let search = match search {
+            Some(Looking::Copy(search)) => search,
+            Some(Looking::Themed(search)) => return themed::on_saved(&app, &search, &saved).await,
+            None => {
+                let _ = std::fs::remove_file(&saved.path);
+                return;
+            }
         };
         report(
             &app,
@@ -540,8 +577,10 @@ fn on_page(app: &AppHandle, images: Vec<PageImage>, page: Option<tauri::Url>) {
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
         let search = lock(&state.search).clone();
-        let Some(search) = search else {
-            return;
+        let search = match search {
+            Some(Looking::Copy(search)) => search,
+            Some(Looking::Themed(search)) => return themed::on_page(&app, &search, &images, page).await,
+            None => return,
         };
         report(
             &app,
@@ -573,7 +612,7 @@ async fn fetch_page(
         }
     };
     let referer = page.as_ref().map(tauri::Url::as_str);
-    let images = match manual::fetch_page_images(&state.http, &search.target, images, referer, &dir).await {
+    let images = match manual::fetch_page_images(&state.http, Some(&search.target), images, referer, &dir).await {
         Ok(images) if images.is_empty() => return FoundEvent::NoImages { face },
         Ok(images) => images,
         Err(error) => {
@@ -582,18 +621,8 @@ async fn fetch_page(
             }
         }
     };
-    let token = state.next_token.fetch_add(1, Ordering::Relaxed);
     let choices = images.iter().map(Into::into).collect();
-    let replaced = lock(&state.choices).replace(Choices {
-        token,
-        search: search.clone(),
-        page,
-        images,
-    });
-    // An earlier page's images, never chosen from, go.
-    if let Some(replaced) = replaced {
-        replaced.discard();
-    }
+    let token = Choices::offer(state, Looking::Copy(Box::new(search.clone())), page, images);
     FoundEvent::Choose {
         token,
         face,
@@ -727,8 +756,6 @@ async fn send_to_card_anvil(
     jobs: Option<Vec<u32>>,
     settings: Settings,
 ) -> CommandResult<CardAnvilSend> {
-    // One at a time: each waits to hear whether Card Anvil took it.
-    let _sending = state.card_anvil_sending.lock().await;
     let (files, scryfall_image, title) = {
         let records = lock(&state.records);
         let record = records
@@ -748,9 +775,30 @@ async fn send_to_card_anvil(
     if files.is_empty() {
         return Err("That run saved no art.".into());
     }
-    let manifest = card_anvil::manifest(
+    send_files(
+        &state,
         &files,
+        scryfall_image,
         title.as_deref(),
+        settings.card_anvil_path,
+    )
+    .await
+}
+
+/// Sends each job's `files` to Card Anvil: the one at `chosen`, or the
+/// installed one.
+async fn send_files(
+    state: &AppState,
+    files: &[Vec<SavedFile>],
+    scryfall_image: ScryfallImage,
+    title: Option<&str>,
+    chosen: Option<String>,
+) -> CommandResult<CardAnvilSend> {
+    // One at a time: each waits to hear whether Card Anvil took it.
+    let _sending = state.card_anvil_sending.lock().await;
+    let manifest = card_anvil::manifest(
+        files,
+        title,
         scryfall_image,
         card_anvil::new_id(),
         SystemTime::now(),
@@ -765,7 +813,6 @@ async fn send_to_card_anvil(
         });
     }
 
-    let chosen = settings.card_anvil_path;
     let found = tauri::async_runtime::spawn_blocking(move || card_anvil::locate(chosen.as_deref()))
         .await
         .map_err(|e| e.to_string())?;
@@ -930,6 +977,7 @@ pub fn run() {
                 artists: Artists::default(),
                 card_anvil_inbox,
                 card_anvil_sending: tokio::sync::Mutex::new(()),
+                themed: Themed::open(app.handle()).ok_or("no config folder to keep themed decks in")?,
             });
             finder::clear_downloads(app.handle());
             // The main window shows a page's images for the user to choose from.
@@ -974,6 +1022,16 @@ pub fn run() {
             open_found_page,
             art_sources,
             save_art_from,
+            themed::list_boards,
+            themed::create_board,
+            themed::open_board,
+            themed::delete_board,
+            themed::edit_board_row,
+            themed::credit_board_row,
+            themed::find_themed_art,
+            themed::open_board_page,
+            themed::board_credits,
+            themed::send_board_to_card_anvil,
         ])
         .run(tauri::generate_context!())
         .expect("error while running the app");

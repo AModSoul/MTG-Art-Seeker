@@ -161,7 +161,7 @@ pub async fn credit(settings: &Settings, row: &BoardRow, artist: &str) -> Result
 fn face_of(row: &BoardRow) -> Result<&RowFace> {
     row.face
         .as_ref()
-        .ok_or_else(|| Error::Other(format!("No card is called {}: correct its name first", row.name)))
+        .ok_or_else(|| Error::Other(format!("No card is called {}, so it can't have art", row.name)))
 }
 
 /// A file the user moved or deleted is theirs to miss.
@@ -354,7 +354,7 @@ mod tests {
         };
         assert!(save(row()).await.contains("isn't a JPEG, PNG or WebP"));
         let unknown = BoardRow { face: None, ..row() };
-        assert!(save(unknown).await.contains("correct its name first"));
+        assert!(save(unknown).await.contains("No card is called Sol Ring"));
         assert!(!dir.path().join("out").exists());
     }
 
