@@ -429,7 +429,7 @@ impl Template {
         }
         // Σ(w - mean_w)(t - mean_t) is Σ w(t - mean_t), since Σ(t - mean_t) is 0.
         let window_norm = (sum_sq - sum * sum / n).max(0.0).sqrt();
-        (window_norm > f32::EPSILON).then(|| dot / (window_norm * self.norm))
+        (window_norm > f32::EPSILON).then_some(dot / (window_norm * self.norm))
     }
 }
 
