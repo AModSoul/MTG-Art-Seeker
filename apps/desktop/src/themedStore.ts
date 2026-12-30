@@ -6,11 +6,14 @@ import type { BoardEdit } from "@/bindings/BoardEdit";
 import type { BoardRow } from "@/bindings/BoardRow";
 import type { BoardSummary } from "@/bindings/BoardSummary";
 import type { FoundArt } from "@/bindings/FoundArt";
+import type { FullArt } from "@/bindings/FullArt";
 import type { RowEdit } from "@/bindings/RowEdit";
 import type { SiteTrouble } from "@/bindings/SiteTrouble";
 import type { Theme } from "@/bindings/Theme";
 import type { ThemedEvent } from "@/bindings/ThemedEvent";
 import type { ThemedSite } from "@/bindings/ThemedSite";
+import type { Wish } from "@/bindings/Wish";
+import type { WishKind } from "@/bindings/WishKind";
 import { showError, showInfo, showLoading, showSuccess, showWarning } from "@/notify";
 import { FOUND_TOAST, send, useRun, useSettings } from "@/store";
 import { toaster } from "@mtg-art/ui/toaster";
@@ -29,6 +32,9 @@ interface ThemedState {
   found: Record<string, Record<number, FoundArt[]>>;
   /** The search for a whole deck's art, while it goes on. */
   search: DeckSearching | null;
+  /** The found pictures that have been looked at large, by their ids: `null` for one that
+   * couldn't be downloaded. */
+  full: Record<number, FullArt | null>;
 }
 
 interface DeckSearching {
@@ -45,6 +51,7 @@ export const useThemed = create<ThemedState>()(() => ({
   board: null,
   found: {},
   search: null,
+  full: {},
 }));
 
 export function showThemed(shown: boolean) {
@@ -170,10 +177,32 @@ async function saveCredit(at: number, artist: string) {
 /** Makes `words` row `at`'s first wish if it hadn't been searched for by them before, so
  * they're there next time. */
 async function rememberWish(row: BoardRow, at: number, words: string) {
-  const known = row.wishes.some(({ name, aliases }) => name === words || aliases.includes(words));
-  if (!known) {
+  if (!wishFor(row, words)) {
     await editRow(at, { wishes: [{ name: words, kind: null, aliases: [] }, ...row.wishes] });
   }
+}
+
+/** The wish of `row` that `words` name, by its own name or another: capitals don't matter, as
+ * they don't to the search. */
+export function wishFor(row: BoardRow, words: string): Wish | undefined {
+  const wanted = words.trim().toLowerCase();
+  return row.wishes.find(({ name, aliases }) =>
+    [name, ...aliases].some((other) => other.toLowerCase() === wanted),
+  );
+}
+
+/** Says what kind of thing `words` are, for row `at`: `null` for any. They become its first
+ * wish, if they weren't one. */
+export async function setKind(at: number, words: string, kind: WishKind | null) {
+  const row = useThemed.getState().board?.rows[at];
+  const name = words.trim();
+  if (!row || !name) return;
+  const wish = wishFor(row, name);
+  await editRow(at, {
+    wishes: wish
+      ? row.wishes.map((other) => (other === wish ? { ...wish, kind } : other))
+      : [{ name, kind, aliases: [] }, ...row.wishes],
+  });
 }
 
 /** Keeps the pictures found for row `at` of deck `board`. */
@@ -246,6 +275,27 @@ export async function searchRow(at: number, wish: string) {
     showTrouble(trouble);
   } catch (error) {
     showError("Couldn't search for the art", error);
+  }
+}
+
+/** The pictures on their way, by their ids. */
+const fetching = new Set<number>();
+
+/** Gets the whole of the picture `id` that was found for row `at`, to see it large. One that
+ * failed is tried again. */
+export async function viewFound(at: number, id: number) {
+  const { board, full } = useThemed.getState();
+  if (!board || full[id] || fetching.has(id)) return;
+  const show = (art: FullArt | null) =>
+    useThemed.setState((state) => ({ full: { ...state.full, [id]: art } }));
+  fetching.add(id);
+  try {
+    show(await api.viewFoundArt(board.id, at, id));
+  } catch {
+    // The dialog says so, by the small picture.
+    show(null);
+  } finally {
+    fetching.delete(id);
   }
 }
 

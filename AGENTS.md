@@ -85,8 +85,9 @@ The Tauri crate embeds `apps/desktop/dist`, so `pnpm --filter desktop build` onc
 - **Art from anywhere but MTGPics and Scryfall goes through `verify`**, which checks it's Scryfall's
   art and larger. The one exception is a themed deck's art, which is meant to be something else:
   the user picks each image, `themed::save` keeps it apart from a run's, and it's never written to
-  the `history`, so an ordinary run can't get it. What `themed::find` turns up is only held in
-  memory until it's picked, and the front end picks by index, never by address. Tune the thresholds with `cargo run --release -p mtg-art-core --example verify`
+  the `history`, so an ordinary run can't get it. What `themed::find` turns up is only kept while
+  the app runs, in a folder of its own for each copy of it, and the front end picks by id, never by
+  address. Tune the thresholds with `cargo run --release -p mtg-art-core --example verify`
   on real images kept outside the repo; the tests use generated ones.
 - **A themed deck's board on disk is the one truth.** `themed` turns a wish list into a board, a row
   for each picture a deck needs; `docs/themed-decks.md` is its plan. The user can be typing in the

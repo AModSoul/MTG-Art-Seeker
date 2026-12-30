@@ -18,7 +18,7 @@ use mtg_art_core::{
     settings::{ScryfallImage, Settings},
     themed::{
         board::{self, default_boards_dir, Board, BoardEdit, BoardRow, BoardSummary, Boards, RowEdit},
-        find::{self, Candidate, Finder, FoundArt, RowArt, SearchEvent},
+        find::{self, Candidate, Finder, FoundArt, FullArt, RowArt, SearchEvent},
         save::{credit, discard, save_pick, PickedArt},
         search::{search_url, ThemedSite},
         wishlist::{self, Theme},
@@ -41,6 +41,8 @@ pub struct Themed {
     /// The search for a whole board's art, when there's been one.
     searching: Mutex<DeckSearch>,
 }
+
+const NOT_KEPT: &str = "That picture isn't kept any more. Search again.";
 
 /// The last search for a whole board's art.
 #[derive(Default)]
@@ -103,7 +105,7 @@ impl Themed {
             .and_then(|rows| rows.get(&at.row))
             .and_then(|art| art.iter().find(|art| art.id == id))
             .cloned()
-            .ok_or_else(|| "That picture isn't kept any more. Search again.".to_owned())
+            .ok_or_else(|| NOT_KEPT.to_owned())
     }
 
     /// Changes the row `at` of board `id`, and answers with it as it then is.
@@ -577,8 +579,29 @@ pub async fn search_row_art(
     })
 }
 
-/// Downloads the picture `id` that was found for a row, and makes it the row's
-/// art.
+/// Downloads the picture `id` that was found for a row, for the user to see it
+/// large.
+#[tauri::command]
+pub async fn view_found_art(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    board: String,
+    row: u32,
+    id: u32,
+) -> CommandResult<FullArt> {
+    let at = RowAt { board, row };
+    let art = state.themed.found(&at, id)?;
+    let dir = finder::found_art_dir(&app).map_err(|e| e.to_string())?;
+    let full = find::download(&state.http, &art, &dir)
+        .await
+        .map_err(|e| e.to_string())?;
+    // Unless another search of the row has taken its place, and it's about to go.
+    state.themed.found(&at, id)?;
+    Ok(FullArt::from(&*full))
+}
+
+/// Downloads the picture `id` that was found for a row, unless the user has seen
+/// it large, and makes it the row's art.
 #[tauri::command]
 pub async fn pick_found_art(
     app: AppHandle,
@@ -590,19 +613,18 @@ pub async fn pick_found_art(
 ) -> CommandResult<BoardRow> {
     let at = RowAt { board, row };
     let art = state.themed.found(&at, id)?;
-    let dir = finder::downloads_dir(&app).map_err(|e| e.to_string())?;
+    // Where the user can be shown it too, if they look at it meanwhile.
+    let dir = finder::found_art_dir(&app).map_err(|e| e.to_string())?;
     let file = find::download(&state.http, &art, &dir)
         .await
         .map_err(|e| e.to_string())?;
     let picture = Picture {
-        file: &file,
+        file: file.path(),
         url: &art.image,
         page: art.page.as_deref(),
         artist: Some(&art.artist),
     };
-    let saved = save(&app, &at, &settings, picture).await;
-    let _ = std::fs::remove_file(&file);
-    saved
+    save(&app, &at, &settings, picture).await
 }
 
 /// Opens the page of the picture `id` that was found for a row in the finder

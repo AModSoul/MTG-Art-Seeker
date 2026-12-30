@@ -18,6 +18,7 @@ import { useState } from "react";
 import {
   LuArrowLeft,
   LuCheck,
+  LuChevronDown,
   LuCopy,
   LuEllipsis,
   LuExternalLink,
@@ -35,6 +36,7 @@ import type { BoardRow } from "@/bindings/BoardRow";
 import type { PickedArt } from "@/bindings/PickedArt";
 import type { PrintQuality } from "@/bindings/PrintQuality";
 import type { ThemedSite } from "@/bindings/ThemedSite";
+import type { WishKind } from "@/bindings/WishKind";
 import { FoundPictures } from "@/components/FoundPictures";
 import { ThemedOptions } from "@/components/ThemedOptions";
 import { showError } from "@/notify";
@@ -50,15 +52,36 @@ import {
   searchDeck,
   searchRow,
   sendBoard,
+  setKind,
   stopSearch,
   useThemed,
+  wishFor,
 } from "@/themedStore";
 import { findOption, type Option } from "@/utils/options";
 import { EmptyState } from "@mtg-art/ui/empty-state";
-import { MenuContent, MenuItem, MenuRoot, MenuTrigger } from "@mtg-art/ui/menu";
+import {
+  MenuContent,
+  MenuItem,
+  MenuRadioItem,
+  MenuRadioItemGroup,
+  MenuRoot,
+  MenuTrigger,
+} from "@mtg-art/ui/menu";
 import { ScrollArea } from "@mtg-art/ui/scroll-area";
 import { SegmentedControl } from "@mtg-art/ui/segmented-control";
 import { Tooltip } from "@mtg-art/ui/tooltip";
+
+/** For a wish whose kind nobody has said. */
+const ANY = "any";
+
+const KINDS: Option<WishKind | typeof ANY>[] = [
+  { value: ANY, label: "Anything" },
+  { value: "character", label: "Character" },
+  { value: "creature", label: "Creature" },
+  { value: "item", label: "Item" },
+  { value: "location", label: "Place" },
+  { value: "event", label: "Event" },
+];
 
 /** Where to look, in the order they're offered. */
 const SITES: Option<ThemedSite>[] = [
@@ -318,6 +341,7 @@ function Search({ row, at, name }: { row: BoardRow; at: number; name: string }) 
     setSearching(false);
   }
 
+  const kind = wishFor(row, wish)?.kind ?? null;
   const names = new Set(row.wishes.flatMap((other) => [other.name, ...other.aliases]));
   const others = [...names].filter((other) => other !== wish);
   return (
@@ -372,19 +396,69 @@ function Search({ row, at, name }: { row: BoardRow; at: number; name: string }) 
           </MenuContent>
         </MenuRoot>
       </HStack>
-      {others.length > 0 && (
-        <HStack gap="1" flexWrap="wrap">
-          <Text fontSize="xs" color="fg.muted">
+      <HStack gap="1" flexWrap="wrap">
+        <KindMenu
+          kind={kind}
+          name={name}
+          disabled={!wish.trim()}
+          onChange={(chosen) => void setKind(at, wish, chosen)}
+        />
+        {others.length > 0 && (
+          <Text fontSize="xs" color="fg.muted" ms="2">
             Or:
           </Text>
-          {others.map((other) => (
-            <Button key={other} size="2xs" variant="ghost" onClick={() => setWish(other)}>
-              {other}
-            </Button>
-          ))}
-        </HStack>
-      )}
+        )}
+        {others.map((other) => (
+          <Button key={other} size="2xs" variant="ghost" onClick={() => setWish(other)}>
+            {other}
+          </Button>
+        ))}
+      </HStack>
     </Stack>
+  );
+}
+
+/** What kind of thing the art should show, which the search goes by. */
+function KindMenu({
+  kind,
+  name,
+  disabled,
+  onChange,
+}: {
+  kind: WishKind | null;
+  name: string;
+  disabled: boolean;
+  onChange: (kind: WishKind | null) => void;
+}) {
+  const label = KINDS.find((option) => option.value === (kind ?? ANY))?.label;
+  return (
+    <MenuRoot lazyMount unmountOnExit>
+      <MenuTrigger asChild>
+        <Button
+          size="2xs"
+          variant="outline"
+          disabled={disabled}
+          aria-label={`What kind of thing to look for, for ${name}: ${label}`}
+        >
+          {label} <LuChevronDown />
+        </Button>
+      </MenuTrigger>
+      <MenuContent>
+        <MenuRadioItemGroup
+          value={kind ?? ANY}
+          onValueChange={({ value }) => {
+            const chosen = findOption(KINDS, value);
+            if (chosen) onChange(chosen === ANY ? null : chosen);
+          }}
+        >
+          {KINDS.map((option) => (
+            <MenuRadioItem key={option.value} value={option.value}>
+              {option.label}
+            </MenuRadioItem>
+          ))}
+        </MenuRadioItemGroup>
+      </MenuContent>
+    </MenuRoot>
   );
 }
 

@@ -17,6 +17,7 @@ import type { FoundEvent } from "@/bindings/FoundEvent";
 import type { ListFile } from "@/bindings/ListFile";
 import type { ParsedList } from "@/bindings/ParsedList";
 import type { PresetInfo } from "@/bindings/PresetInfo";
+import type { FullArt } from "@/bindings/FullArt";
 import type { RunEvent } from "@/bindings/RunEvent";
 import type { RowArt } from "@/bindings/RowArt";
 import type { RowEdit } from "@/bindings/RowEdit";
@@ -138,7 +139,10 @@ export const api = {
   /** Looks for `wish` to be the art of a row, on the same sites. */
   searchRowArt: (board: string, row: number, wish: string, settings: Settings) =>
     invoke<RowArt>("search_row_art", { board, row, wish, settings }),
-  /** Downloads the picture `id` that was found for a row, and makes it the row's art. */
+  /** Downloads the picture `id` that was found for a row, to see it large. */
+  viewFoundArt: (board: string, row: number, id: number) =>
+    invoke<FullArt>("view_found_art", { board, row, id }),
+  /** Makes the picture `id` that was found for a row the row's art. */
   pickFoundArt: (board: string, row: number, id: number, settings: Settings) =>
     invoke<BoardRow>("pick_found_art", { board, row, id, settings }),
   /** Opens the page of the picture `id` that was found for a row, in a window of its own, to

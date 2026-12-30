@@ -51,6 +51,21 @@ pub struct PickedArt {
     /// the last, so the path doesn't tell them apart.
     #[serde(default)]
     pub version: u32,
+    /// How long its file was when it was saved; not known of one an earlier
+    /// version saved.
+    #[serde(default)]
+    #[ts(skip)]
+    pub bytes: Option<u64>,
+}
+
+impl PickedArt {
+    /// Whether what's at its path is still the file that was saved. The user may
+    /// have moved that, and another deck's art taken its name since; or edited
+    /// it, and then it's theirs. Neither is to be replaced, renamed or deleted.
+    fn is_untouched(&self) -> bool {
+        let now = std::fs::metadata(&self.path).map(|file| file.len());
+        !matches!((self.bytes, now), (Some(bytes), Ok(now)) if now != bytes)
+    }
 }
 
 /// How a picture would print, cropped to fill a normal card's art box.
@@ -134,7 +149,9 @@ pub async fn save_pick(
     let temp = TempFile::beside(&dir);
     tokio::fs::copy(downloaded, temp.path()).await?;
     let size = image_size(temp.path(), kind);
-    let old = row.pick.as_ref().map(|pick| Path::new(&pick.path));
+    let bytes = tokio::fs::metadata(temp.path()).await?.len();
+    let old = row.pick.as_ref().filter(|pick| pick.is_untouched());
+    let old = old.map(|pick| Path::new(&pick.path));
     let path = path_for(settings, &dir, face, &artist, kind.extension(), old);
     tokio::fs::rename(temp.path(), &path).await?;
     temp.keep();
@@ -146,15 +163,17 @@ pub async fn save_pick(
         size,
         print: size.map(PrintSize::of),
         version: row.pick.as_ref().map_or(0, |pick| pick.version) + 1,
+        bytes: Some(bytes),
     })
 }
 
 /// Deletes the file of `unused`, which isn't a row's pick any more, or never
-/// became it, unless `kept` is the same file. One that can't be deleted, because
-/// another program has it open, only stays behind.
+/// became it, unless `kept` is the same file, or it isn't the file that was saved
+/// any more. One that can't be deleted, because another program has it open, only
+/// stays behind.
 pub async fn discard(unused: &PickedArt, kept: Option<&PickedArt>) {
     let path = Path::new(&unused.path);
-    if !kept.is_some_and(|kept| same_file(path, Path::new(&kept.path))) {
+    if unused.is_untouched() && !kept.is_some_and(|kept| same_file(path, Path::new(&kept.path))) {
         let _ = tokio::fs::remove_file(path).await;
     }
 }
@@ -167,6 +186,12 @@ pub async fn credit(settings: &Settings, row: &BoardRow, artist: &str) -> Result
         .clone()
         .ok_or_else(|| Error::Other(format!("{} has no art yet", face.name)))?;
     let artist = artist.trim();
+    if !pick.is_untouched() {
+        return Ok(PickedArt {
+            artist: artist.to_owned(),
+            ..pick
+        });
+    }
     let old = PathBuf::from(&pick.path);
     let dir = old.parent().unwrap_or(Path::new("."));
     let extension = old.extension().unwrap_or_default().to_string_lossy();
@@ -274,6 +299,39 @@ mod tests {
         }
     }
 
+    /// One deck's pick was moved away, and another's took its name.
+    #[tokio::test]
+    async fn leaves_a_file_that_isnt_its_own_any_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, board) = setup(dir.path());
+        let images = [(100, 80), (200, 100), (300, 200)].map(|(width, height)| {
+            let name = format!("{width}.png");
+            png(dir.path(), &name, width, height)
+        });
+        let save = |row: BoardRow, image: &Path| {
+            let (settings, board, image) = (settings.clone(), board.clone(), image.to_owned());
+            async move {
+                let url = "https://example.com/a.png";
+                save_pick(&settings, &board, &row, &image, url, None, None)
+                    .await
+                    .unwrap()
+            }
+        };
+        let first = save(row(), &images[0]).await;
+        std::fs::rename(&first.path, dir.path().join("mine.png")).unwrap();
+        let others = save(row(), &images[1]).await;
+        assert_eq!(others.path, first.path);
+
+        let mut ours = row();
+        ours.pick = Some(first.clone());
+        let again = save(ours.clone(), &images[2]).await;
+        assert_ne!(again.path, others.path);
+        discard(&first, Some(&again)).await;
+        let credited = credit(&settings, &ours, "jane").await.unwrap();
+        assert_eq!((credited.path, credited.artist.as_str()), (first.path, "jane"));
+        assert_eq!(std::fs::read(&others.path).unwrap(), std::fs::read(&images[1]).unwrap());
+    }
+
     fn png(dir: &Path, name: &str, width: u32, height: u32) -> PathBuf {
         let path = dir.join(name);
         image::RgbImage::new(width, height).save(&path).unwrap();
@@ -378,11 +436,11 @@ mod tests {
         discard(&pick, Some(&again)).await;
         assert!(Path::new(&again.path).exists());
 
-        row.pick = Some(pick.clone());
+        row.pick = Some(again.clone());
         let credited = credit(&settings, &row, " Mary Major ").await.unwrap();
         assert_eq!(credited.path, path("Sol Ring (Mary Major) [TRC] {499}.png"));
         assert_eq!(credited.artist, "Mary Major");
-        assert!(Path::new(&credited.path).exists() && !Path::new(&pick.path).exists());
+        assert!(Path::new(&credited.path).exists() && !Path::new(&again.path).exists());
         // Credited to the same artist again, it keeps its name.
         row.pick = Some(credited.clone());
         assert_eq!(credit(&settings, &row, "Mary Major").await.unwrap(), credited);

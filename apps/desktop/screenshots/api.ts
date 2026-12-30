@@ -84,6 +84,7 @@ export const api: typeof realApi = {
   searchBoardArt: async () => [],
   stopBoardSearch: done,
   searchRowArt: notWhileShooting,
+  viewFoundArt: notWhileShooting,
   pickFoundArt: notWhileShooting,
   openFoundArt: done,
   openBraveKeys: done,

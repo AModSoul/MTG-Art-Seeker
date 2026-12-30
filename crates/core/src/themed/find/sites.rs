@@ -6,16 +6,16 @@ use regex::Regex;
 use reqwest::Url;
 use serde::{Deserialize, Deserializer};
 
-use super::{Candidate, FoundSite};
+use super::{Candidate, FoundSite, PER_SITE};
 use crate::{
-    http::Http,
+    http::{is_refusal, Http},
     imagesize::ImageSize,
     text::{decode_entities, fold, strip_tags},
     themed::{
         search::{quoted, tag, with_theme},
         wishlist::{Theme, WishKind},
     },
-    Result,
+    Error, Result,
 };
 
 /// What to look for.
@@ -32,6 +32,12 @@ impl Query<'_> {
     pub fn words(&self) -> String {
         with_theme(self.wish.trim(), self.theme.search_words())
     }
+
+    /// Whether it's of a thing or a place, which most pictures tagged with it
+    /// only have in someone's hands, or behind them.
+    fn is_of_nobody(&self) -> bool {
+        matches!(self.kind, Some(WishKind::Item | WishKind::Location))
+    }
 }
 
 /// With fewer than this many from its first search, a site is asked again in
@@ -40,7 +46,7 @@ const FEW: usize = 4;
 
 pub(super) fn url(base: &str, path: &str, query: &[(&str, &str)]) -> Result<Url> {
     let base = format!("{}{path}", base.trim_end_matches('/'));
-    let mut url = Url::parse(&base).map_err(|e| crate::Error::Invalid {
+    let mut url = Url::parse(&base).map_err(|e| Error::Invalid {
         url: base,
         reason: e.to_string(),
     })?;
@@ -262,24 +268,80 @@ struct Variant {
     url: String,
 }
 
+/// What a site has given so far, asked in one way after another.
+#[derive(Default)]
+struct Answers {
+    found: Vec<(f32, Candidate)>,
+    error: Option<Error>,
+}
+
+impl Answers {
+    /// Adds what's new in `answer`. `false` if the site refused, and shouldn't be
+    /// asked in another way either.
+    fn take(&mut self, answer: Result<Vec<(f32, Candidate)>>) -> bool {
+        match answer {
+            Ok(more) => {
+                for post in more {
+                    if !self.found.iter().any(|(_, other)| other.image == post.1.image) {
+                        self.found.push(post);
+                    }
+                }
+                true
+            }
+            Err(error) => {
+                let refused = matches!(&error, Error::Status { status, .. } if is_refusal(*status));
+                self.error = Some(error);
+                !refused
+            }
+        }
+    }
+
+    /// The best first. What went wrong only matters if there's nothing.
+    fn best(self) -> Result<Vec<Candidate>> {
+        match self.error {
+            Some(error) if self.found.is_empty() => Err(error),
+            _ => Ok(by_suiting(self.found)),
+        }
+    }
+}
+
 /// A visitor may search for two tags, and `rating:` isn't counted.
 pub(super) async fn danbooru(http: &Http, query: &Query<'_>) -> Result<Vec<Candidate>> {
     let theme = match tag(query.theme.search_words()) {
         theme if theme.is_empty() => "-ai-generated".to_owned(),
         theme => format!("*{theme}*"),
     };
-    let mut found = danbooru_posts(http, query, &format!("*{}* {theme}", tag(query.wish))).await?;
-    if found.len() < FEW {
-        // A place or an item often has no tag, but its artist names it.
-        let wish = query.wish.replace(['"', '*'], "");
-        let more = danbooru_posts(http, query, &format!("commentary:\"{}\" {theme}", wish.trim())).await?;
-        for post in more {
-            if !found.iter().any(|(_, other)| other.image == post.1.image) {
-                found.push(post);
-            }
+    let wish = tag(query.wish);
+    let mut answers = Answers::default();
+    if query.is_of_nobody() {
+        let mut alone = danbooru_posts(http, query, &format!("*{wish}* no_humans")).await;
+        if let Ok(alone) = &mut alone {
+            // That's two tags already, so the theme is looked for in what came back.
+            let theme = tag(query.theme.search_words());
+            alone.retain(|(_, art)| has_tag_with(&art.words, &theme));
+        }
+        if !answers.take(alone) {
+            return answers.best();
         }
     }
-    Ok(by_suiting(found))
+    if answers.found.len() < PER_SITE {
+        let tagged = danbooru_posts(http, query, &format!("*{wish}* {theme}")).await;
+        if !answers.take(tagged) {
+            return answers.best();
+        }
+    }
+    if answers.found.len() < FEW {
+        // A place or an item often has no tag, but its artist names it.
+        let wish = query.wish.replace(['"', '*'], "");
+        let named = danbooru_posts(http, query, &format!("commentary:\"{}\" {theme}", wish.trim())).await;
+        answers.take(named);
+    }
+    answers.best()
+}
+
+/// Whether `words`, tags with spaces for their underscores, have `tag` in them.
+fn has_tag_with(words: &str, tag: &str) -> bool {
+    words.contains(&tag.replace('_', " "))
 }
 
 async fn danbooru_posts(http: &Http, query: &Query<'_>, tags: &str) -> Result<Vec<(f32, Candidate)>> {
@@ -338,7 +400,8 @@ async fn danbooru_posts(http: &Http, query: &Query<'_>, tags: &str) -> Result<Ve
                 md5: post.md5,
                 ..Candidate::on(FoundSite::Danbooru)
             };
-            Some((suits, candidate))
+            // Dropped here, so that those left are counted.
+            candidate.is_usable(query.theme).then_some((suits, candidate))
         })
         .collect())
 }
@@ -378,9 +441,20 @@ fn or_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(
 /// A star here only works at the end of a tag, so the theme's word is looked
 /// for in what comes back.
 pub(super) async fn safebooru(http: &Http, query: &Query<'_>) -> Result<Vec<Candidate>> {
+    let mut answers = Answers::default();
+    if query.is_of_nobody() && !answers.take(safebooru_posts(http, query, "no_humans ").await) {
+        return answers.best();
+    }
+    if answers.found.len() < PER_SITE {
+        answers.take(safebooru_posts(http, query, "").await);
+    }
+    answers.best()
+}
+
+async fn safebooru_posts(http: &Http, query: &Query<'_>, also: &str) -> Result<Vec<(f32, Candidate)>> {
     let base = &http.endpoints().safebooru;
     let wish = tag(query.wish);
-    let tags = format!("{wish}* rating:general sort:score:desc -ai-generated");
+    let tags = format!("{wish}* {also}rating:general sort:score:desc -ai-generated");
     let url = url(
         base,
         "/index.php",
@@ -403,7 +477,7 @@ pub(super) async fn safebooru(http: &Http, query: &Query<'_>) -> Result<Vec<Cand
     };
     let posts: Vec<SafebooruPost> = serde_json::from_str(&answer)?;
     let theme = tag(query.theme.search_words());
-    let found = posts
+    Ok(posts
         .into_iter()
         .filter_map(|post| {
             let text = decode_entities(&post.tags);
@@ -436,10 +510,10 @@ pub(super) async fn safebooru(http: &Http, query: &Query<'_>) -> Result<Vec<Cand
                 md5: post.hash,
                 ..Candidate::on(FoundSite::Safebooru)
             };
-            Some((suits, candidate))
+            // Dropped here, so that those left are counted.
+            candidate.is_usable(query.theme).then_some((suits, candidate))
         })
-        .collect();
-    Ok(by_suiting(found))
+        .collect())
 }
 
 // --- Wallhaven ------------------------------------------------------------------
@@ -730,7 +804,7 @@ struct WebProperties {
 }
 
 /// Brave's image search, with the user's own `key`. Its terms don't allow
-/// keeping results, so nothing but what's picked is ever written down.
+/// keeping results: only what's picked stays once the app closes.
 pub(super) async fn web(http: &Http, query: &Query<'_>, key: &str) -> Result<Vec<Candidate>> {
     let words = format!("{} art", query.words());
     let url = url(

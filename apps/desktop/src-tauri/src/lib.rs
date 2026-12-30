@@ -1041,6 +1041,7 @@ pub fn run() {
             themed::search_board_art,
             themed::stop_board_search,
             themed::search_row_art,
+            themed::view_found_art,
             themed::pick_found_art,
             themed::open_found_art,
             themed::open_brave_keys,
@@ -1048,6 +1049,11 @@ pub fn run() {
             themed::board_credits,
             themed::send_board_to_card_anvil,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running the app");
+        .build(tauri::generate_context!())
+        .expect("error while starting the app")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                finder::clear_found_art(app);
+            }
+        });
 }

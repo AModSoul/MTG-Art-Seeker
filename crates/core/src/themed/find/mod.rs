@@ -18,7 +18,7 @@ use std::{
         atomic::{AtomicU32, Ordering},
         Arc, Mutex, MutexGuard,
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use futures::{future::join_all, stream, StreamExt};
@@ -36,13 +36,14 @@ use super::{
 use crate::{
     engine::TempFile,
     http::{is_refusal, Http},
-    imagesize::ImageSize,
+    imagesize::{image_size, ImageSize},
     manual::is_web_url,
     text::fold,
     Error, Result,
 };
 use sites::Query;
-use thumb::{Look, SmallPicture};
+use thumb::Look;
+pub use thumb::PictureFile;
 
 /// Where a picture was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, TS)]
@@ -121,7 +122,10 @@ pub struct Candidate {
     md5: Option<String>,
     look: Option<Look>,
     /// The small picture as it's shown.
-    shown: Option<Arc<SmallPicture>>,
+    shown: Option<Arc<PictureFile>>,
+    /// The picture itself, once it's been asked for. Every copy of this shares it,
+    /// so it's downloaded once.
+    full: Arc<OnceCell<Arc<PictureFile>>>,
 }
 
 /// A [`Candidate`] as the board shows it.
@@ -170,6 +174,27 @@ impl From<&Candidate> for FoundArt {
             maybe_generated: found.maybe_generated,
             year: found.year,
             has_page: found.page.is_some(),
+        }
+    }
+}
+
+/// A picture that was found, whole, for the user to see it large.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FullArt {
+    pub path: String,
+    /// As measured: some sites don't say, or say what isn't so.
+    pub size: Option<ImageSize>,
+    pub print: Option<PrintSize>,
+}
+
+impl From<&PictureFile> for FullArt {
+    fn from(file: &PictureFile) -> Self {
+        Self {
+            path: file.path().to_string_lossy().into_owned(),
+            size: file.size,
+            print: file.size.map(PrintSize::of),
         }
     }
 }
@@ -246,6 +271,7 @@ impl Candidate {
             md5: None,
             look: None,
             shown: None,
+            full: Arc::default(),
         }
     }
 
@@ -539,6 +565,7 @@ impl<'a> Finder<'a> {
 
     async fn fetch_thumb(&self, mut art: Candidate) -> Option<Candidate> {
         let _fetching = self.fetching.acquire().await.ok()?;
+        tokio::fs::create_dir_all(&self.dir).await.ok()?;
         let temp = TempFile::beside(&self.dir);
         // Fandom refuses requests that say they come from elsewhere.
         tokio::time::timeout(THUMB_TIMEOUT, self.http.preview(&art.thumb, temp.path()))
@@ -546,7 +573,7 @@ impl<'a> Finder<'a> {
             .ok()?
             .ok()??;
         // Both files are the thread's, so they go even if nobody waits for it.
-        let shown = SmallPicture::at(self.dir.join(format!("found-{}.jpg", art.id)));
+        let shown = PictureFile::at(self.dir.join(format!("found-{}.jpg", art.id)));
         let (look, shown) = tokio::task::spawn_blocking(move || {
             let look = thumb::shrink(temp.path(), shown.path());
             look.map(|look| (look, shown))
@@ -560,17 +587,42 @@ impl<'a> Finder<'a> {
     }
 }
 
-/// Downloads the picture itself to a file in `dir`, for
-/// [`super::save::save_pick`] to save as a row's.
-pub async fn download(http: &Http, art: &Candidate, dir: &Path) -> Result<PathBuf> {
+/// How long nothing has been put in a folder of found pictures when a crash is
+/// taken to have left it. A copy of the app can be left open for days, and one
+/// that's closed clears its own.
+const LEFT_BEHIND: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Deletes the folders in `dir`, one for each running copy of the app to find
+/// pictures in, that nothing has been put in for a week.
+pub fn clear_left_behind(dir: &Path, now: SystemTime) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let age = entry.metadata().and_then(|folder| folder.modified()).ok();
+        let age = age.and_then(|changed| now.duration_since(changed).ok());
+        if age.is_some_and(|age| age > LEFT_BEHIND) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// The picture itself, in a file in `dir`: to look at, or for
+/// [`super::save::save_pick`] to save as a row's. Asked for again, or while it's on
+/// its way, it's the same file.
+pub async fn download(http: &Http, art: &Candidate, dir: &Path) -> Result<Arc<PictureFile>> {
+    art.full.get_or_try_init(|| fetch(http, art, dir)).await.cloned()
+}
+
+async fn fetch(http: &Http, art: &Candidate, dir: &Path) -> Result<Arc<PictureFile>> {
     tokio::fs::create_dir_all(dir).await?;
     let temp = TempFile::beside(dir);
-    http.download_from(&art.image, art.referer.as_deref(), temp.path())
+    let kind = http
+        .download_from(&art.image, art.referer.as_deref(), temp.path())
         .await?
         .ok_or_else(|| Error::Other("It isn't there any more".into()))?;
-    let path = temp.path().to_owned();
+    let mut full = PictureFile::at(dir.join(format!("full-{}.{}", art.id, kind.extension())));
+    tokio::fs::rename(temp.path(), full.path()).await?;
     temp.keep();
-    Ok(path)
+    full.size = image_size(full.path(), kind);
+    Ok(Arc::new(full))
 }
 
 /// What went wrong, as the user is told it, and whether the site said no
@@ -602,7 +654,8 @@ fn has_enough(found: &[Candidate]) -> bool {
 
 /// What kind of thing the row says `wish` is.
 fn kind_of(row: &BoardRow, wish: &str) -> Option<WishKind> {
-    let is = |name: &String| name.eq_ignore_ascii_case(wish.trim());
+    let wish = wish.trim().to_lowercase();
+    let is = |name: &String| name.to_lowercase() == wish;
     row.wishes
         .iter()
         .find(|other| is(&other.name) || other.aliases.iter().any(is))?
@@ -714,8 +767,22 @@ mod tests {
     }
 
     #[test]
+    fn clears_only_what_a_crash_left() {
+        let dir = tempfile::tempdir().unwrap();
+        clear_left_behind(&dir.path().join("missing"), SystemTime::now());
+        let other = dir.path().join("12");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join("found-1.jpg"), "").unwrap();
+        // Another window's.
+        clear_left_behind(dir.path(), SystemTime::now());
+        assert!(other.join("found-1.jpg").exists());
+        clear_left_behind(dir.path(), SystemTime::now() + 2 * LEFT_BEHIND);
+        assert!(!other.exists());
+    }
+
+    #[test]
     fn saves_what_it_shows() {
-        let shown = |name: &str| Some(Arc::new(SmallPicture::at(name.into())));
+        let shown = |name: &str| Some(Arc::new(PictureFile::at(name.into())));
         let mut first = Candidate {
             shown: shown("first.jpg"),
             ..art(FoundSite::Deviantart, "https://www.deviantart.com/a/art/b-1", 1000, 700)
@@ -795,5 +862,7 @@ mod tests {
             ]
         );
         assert_eq!(kind_of(&row, "woods"), Some(WishKind::Location));
+        row.wishes[0].aliases.push("Île Koholint".into());
+        assert_eq!(kind_of(&row, " île koholint"), Some(WishKind::Location));
     }
 }

@@ -19,7 +19,7 @@ use mtg_art_core::{
     settings::{FullCardMode, Settings, SourceMode, TokenImport},
     themed::{
         board::{self, Board, BoardRow},
-        find::{self, Candidate, Finder, FoundArt, FoundSite},
+        find::{self, Candidate, Finder, FoundArt, FoundSite, FullArt},
         wishlist::{self, Theme},
     },
 };
@@ -3368,6 +3368,7 @@ async fn searches_the_web_only_for_what_no_other_site_has() {
     Mock::given(path("/full/web"))
         .and(header("Referer", "https://jane.example/tuner"))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(PNG))
+        .expect(1)
         .mount(cdn)
         .await;
 
@@ -3385,8 +3386,23 @@ async fn searches_the_web_only_for_what_no_other_site_has() {
 
     let found = finder.find(&wanting_row(&["Tingle Tuner"]), None).await;
     assert_eq!(seen(&found), [(FoundSite::Web, "Tingle Tuner".to_owned())]);
-    let file = find::download(&http, &found[0], dir.path()).await.unwrap();
-    assert_eq!(std::fs::read(file).unwrap(), PNG);
+    // Looked at and picked at once, it's downloaded once.
+    let picked = found[0].clone();
+    let (file, again) = tokio::join!(
+        find::download(&http, &found[0], dir.path()),
+        find::download(&http, &picked, dir.path())
+    );
+    let (file, again) = (file.unwrap(), again.unwrap());
+    assert_eq!(std::fs::read(file.path()).unwrap(), PNG);
+    assert_eq!(file.path().extension().unwrap(), "png");
+    // The site hadn't said.
+    assert!(FoundArt::from(&found[0]).size.is_none() && FullArt::from(&*file).path.ends_with(".png"));
+    assert_eq!(again.path(), file.path());
+    let path = file.path().to_owned();
+    drop((again, picked, found));
+    assert!(path.exists());
+    drop(file);
+    assert!(!path.exists());
     let troubles = finder.trouble();
     assert_eq!(troubles.len(), 1);
     assert_eq!(
@@ -3397,6 +3413,106 @@ async fn searches_the_web_only_for_what_no_other_site_has() {
     // Without a key there's no asking.
     let finder = Finder::new(&http, theme, Some(" "), dir.path());
     assert!(finder.find(&wanting_row(&["Tingle Tuner"]), None).await.is_empty());
+}
+
+/// A thing or a place is looked for with nobody in the picture first.
+#[tokio::test]
+async fn looks_for_a_thing_on_its_own() {
+    let servers = Servers::start().await;
+    let cdn = &servers.cdn;
+    let at = |path: &str| format!("{}{path}", cdn.uri());
+    for seed in 1..=7 {
+        answer(cdn, &format!("/small/{seed}"), picture(seed)).await;
+    }
+    let post = |id: u32, tags: &str| {
+        json!({
+            "id": id, "score": 5, "md5": format!("md5-{id}"), "file_url": at(&format!("/full/{id}")), "file_ext": "png",
+            "image_width": 2512, "image_height": 1839, "tag_string": tags, "tag_string_character": "",
+            "media_asset": { "variants": [{ "type": "360x360", "url": at(&format!("/small/{id}")) }] },
+        })
+    };
+    let danbooru = |tags: &'static str, posts: Value, times: u64| {
+        Mock::given(path("/danbooru/posts.json"))
+            .and(query_param("tags", tags))
+            .respond_with(ResponseTemplate::new(200).set_body_json(posts))
+            .expect(times)
+            .mount(cdn)
+    };
+    let alone: Vec<Value> = (1..=6)
+        .map(|id| post(id, "master_sword no_humans the_legend_of_zelda"))
+        .chain([
+            post(7, "master_sword no_humans another_game"),
+            post(7, "master_sword no_humans zelda fan_game"),
+        ])
+        .collect();
+    danbooru("*master_sword* no_humans rating:g", json!(alone), 1).await;
+    danbooru(
+        "*master_sword* *zelda* rating:g",
+        json!([post(7, "master_sword link zelda")]),
+        1,
+    )
+    .await;
+    danbooru(
+        "*hyrule_castle* no_humans rating:g",
+        // The rest are left out, and don't count.
+        json!((2..=9)
+            .map(|id| post(id, "hyrule_castle no_humans zelda fan_game"))
+            .chain([post(1, "hyrule_castle no_humans zelda")])
+            .collect::<Vec<_>>()),
+        1,
+    )
+    .await;
+    danbooru(
+        "*hyrule_castle* *zelda* rating:g",
+        json!([1, 2, 3, 4].map(|id| post(id, "hyrule_castle zelda"))),
+        1,
+    )
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let http = servers.http();
+    let theme = Theme {
+        search: "zelda".into(),
+        leave_out: "fan game".into(),
+        // Or it would be Fandom's, for real.
+        wikis: at("/nowhere"),
+        ..Theme::default()
+    };
+    let finder = Finder::new(&http, theme, None, dir.path());
+    let row = |wish: &str, kind: Value| {
+        let mut row = wanting_row(&[]);
+        row.wishes = serde_json::from_value(json!([{ "name": wish, "kind": kind }])).unwrap();
+        row
+    };
+    // Six of the sword alone are enough, and the other game's isn't one.
+    let found = finder.find(&row("Master Sword", json!("item")), None).await;
+    assert_eq!(found.len(), 6);
+    // Nobody has said it's a thing.
+    let found = finder
+        .find(&row("Master Sword", Value::Null), Some("Master Sword"))
+        .await;
+    assert_eq!(found.len(), 1);
+    // One castle isn't enough, so those with someone in front come after it.
+    let found = finder.find(&row("Hyrule Castle", json!("location")), None).await;
+    assert_eq!(found.len(), 4);
+    assert!(found[0].image.ends_with("/full/1"));
+
+    // One way of asking that fails doesn't lose what the other gives.
+    Mock::given(path("/safebooru/index.php"))
+        .and(query_param_contains("tags", "no_humans"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(cdn)
+        .await;
+    Mock::given(path("/safebooru/index.php"))
+        .and(query_param_contains("tags", "triforce* rating"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+            "id": 1, "width": 2512, "height": 1839, "image": "a.jpg", "tags": "triforce zelda",
+            "file_url": at("/full/5"), "preview_url": at("/small/5"),
+        }])))
+        .mount(cdn)
+        .await;
+    let found = finder.find(&row("Triforce", json!("item")), None).await;
+    assert_eq!(seen(&found), [(FoundSite::Safebooru, String::new())]);
 }
 
 /// A search that's stopped hands on nothing more.

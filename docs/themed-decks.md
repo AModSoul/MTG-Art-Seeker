@@ -187,8 +187,8 @@ person's work. None is planned.
 
 The app asks the sites that allow it, and shows small pictures to choose from under each row:
 **Search for all** looks for every row that needs art, and **Search** for one, in the words typed
-there. `themed::find` does it. A picture that's chosen is downloaded whole and saved as any pick is,
-with the artist and page the site gave.
+there. `themed::find` does it. Any of them can be seen large before it's chosen, which downloads it
+whole. The one that's chosen is saved as any pick is, with the artist and page the site gave.
 
 | Site          | What's asked                                                                                                             | What it says of a picture                                   |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- |
@@ -207,8 +207,12 @@ ArtStation and Pixiv are by hand only, and Reddit is skipped, since access to it
 - **A site that refuses is left alone** for the rest of the search, and the user is told which and
   why. DeviantArt refused after about 25 searches in a trial, which is why it's asked last.
 - **Up to three names** are tried for a row, its wishes first, until six pictures print at 300 DPI.
-- **The same picture is shown once**: by its checksum, the post it's from, or its looks. The largest
-  copy is kept, with whoever any of them credits.
+- **What kind of thing it is** changes the search. Under the words, the user says whether they're a
+  character, a creature, an item, a place or an event, if the list didn't. Most pictures tagged with
+  an item have someone holding it, so for an item or a place Danbooru and Safebooru.org are asked
+  first for those tagged `no_humans`.
+- **The same picture is shown once**: by its checksum or its looks. The largest copy is kept, with
+  whoever any of them credits.
 - **Wikis.** Some disallow their API to crawlers in `robots.txt`. This isn't one: it asks for one
   subject at a time when the user says to, and stops if it's refused.
 - **Nothing found is kept** after the app closes, only what's picked. Brave's terms ask for that.
@@ -230,6 +234,7 @@ events did badly, so the finder window still matters.
 
 - [x] Danbooru, Wallhaven, Safebooru.org and DeviantArt for every row, to choose from small pictures
 - [x] The same picture on two sites shown once; words to leave out
+- [x] Say on the board what kind of thing a wish is; see a picture large before choosing it
 
 **3. More places**
 

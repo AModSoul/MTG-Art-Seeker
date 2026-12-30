@@ -8,25 +8,29 @@ use image::{
     DynamicImage, Rgba, RgbaImage,
 };
 
-use crate::{verify, Error, Result};
+use crate::{imagesize::ImageSize, verify, Error, Result};
 
-/// A small picture's file, which goes when nothing shows it any more.
+/// A picture's file, which goes when nothing shows it any more.
 #[derive(Debug)]
-pub(super) struct SmallPicture(PathBuf);
+pub struct PictureFile {
+    path: PathBuf,
+    /// As measured, where it was.
+    pub size: Option<ImageSize>,
+}
 
-impl SmallPicture {
-    pub fn at(path: PathBuf) -> Self {
-        Self(path)
+impl PictureFile {
+    pub(super) fn at(path: PathBuf) -> Self {
+        Self { path, size: None }
     }
 
     pub fn path(&self) -> &Path {
-        &self.0
+        &self.path
     }
 }
 
-impl Drop for SmallPicture {
+impl Drop for PictureFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 

@@ -182,6 +182,111 @@ export const PicksAFoundPicture: Story = {
   },
 };
 
+/** Saying a card's art is of a place, or that the user's own words are of a creature: the
+ * search goes by it. */
+export const SaysWhatKind: Story = {
+  beforeEach: () => {
+    useThemed.setState({ board: { ...hyrule, rows: [wantedRow] } });
+    mocked(api.editBoardRow).mockImplementation(async (_board, _row, edit) => ({
+      ...wantedRow,
+      wishes: edit.wishes ?? [],
+    }));
+  },
+  play: async ({ canvas }) => {
+    const kind = (label: string) =>
+      canvas.findByRole("button", {
+        name: `What kind of thing to look for, for The Triforce: ${label}`,
+      });
+    await userEvent.click(await kind("Item"));
+    await userEvent.click(await screen.findByRole("menuitemradio", { name: "Place" }));
+    await expect(api.editBoardRow).toHaveBeenCalledWith(hyrule.id, 0, {
+      wishes: [{ name: "Triforce", kind: "location", aliases: ["Golden Power"] }],
+    });
+    await expect(await kind("Place")).toBeVisible();
+    // Another name for it is of the same kind.
+    await userEvent.click(canvas.getByRole("button", { name: "Golden Power" }));
+    await expect(await kind("Place")).toBeVisible();
+
+    const words = canvas.getByLabelText("What to look for, for The Triforce");
+    await userEvent.clear(words);
+    await expect(await kind("Anything")).toBeDisabled();
+    await userEvent.type(words, "Ganon");
+    await userEvent.click(await kind("Anything"));
+    await userEvent.click(await screen.findByRole("menuitemradio", { name: "Creature" }));
+    await expect(api.editBoardRow).toHaveBeenLastCalledWith(hyrule.id, 0, {
+      wishes: [
+        { name: "Ganon", kind: "creature", aliases: [] },
+        { name: "Triforce", kind: "location", aliases: ["Golden Power"] },
+      ],
+    });
+    await expect(await kind("Creature")).toBeVisible();
+  },
+};
+
+/** Seeing the pictures found large, one after the other, before choosing one. */
+export const LooksCloser: Story = {
+  beforeEach: () => {
+    useThemed.setState({
+      board: { ...hyrule, rows: [wantedRow] },
+      found: { [hyrule.id]: { 0: foundArt } },
+    });
+    mocked(api.viewFoundArt).mockImplementation(async (_board, _row, id) => {
+      if (id === 2) throw new Error("It isn't there any more");
+      return {
+        path: `/cache/found/full-${id}.png`,
+        size: { width: 1200, height: 900 },
+        print: { dpi: 573, quality: "usable" },
+      };
+    });
+    mocked(api.pickFoundArt).mockResolvedValue({ ...wantedRow, pick: pickedRow.pick });
+  },
+  play: async ({ canvas }) => {
+    await userEvent.click(
+      canvas.getByRole("button", { name: /^See this one larger: 1441 × 1432/ }),
+    );
+    const dialog = within(await screen.findByRole("dialog"));
+    const title = dialog.getByText("Picture 1 of 3 for The Triforce");
+    await waitFor(() => expect(title).toBeVisible());
+    await expect(api.viewFoundArt).toHaveBeenCalledWith(hyrule.id, 0, 1);
+    await waitFor(() =>
+      expect(dialog.queryByText("Loading the whole picture")).not.toBeInTheDocument(),
+    );
+    // As it was measured, whatever the site said.
+    await expect(dialog.getByText("1200 × 900")).toBeVisible();
+    await expect(dialog.getByText("573 DPI")).toBeVisible();
+    // The arrow keys work before anything in it is clicked.
+    await waitFor(() => expect(screen.getByRole("dialog")).toHaveFocus());
+    await userEvent.keyboard("{ArrowRight}");
+    await expect(dialog.getByText("Picture 2 of 3 for The Triforce")).toBeVisible();
+    await userEvent.click(dialog.getByRole("button", { name: "Previous picture" }));
+    await userEvent.click(dialog.getByRole("button", { name: "Previous picture" }));
+    await expect(dialog.getByText("Picture 1 of 3 for The Triforce")).toBeVisible();
+
+    await userEvent.click(dialog.getByRole("button", { name: "Next picture" }));
+    await expect(await dialog.findByText(/couldn't be loaded/)).toBeVisible();
+    await userEvent.click(dialog.getByRole("button", { name: "Next picture" }));
+    await expect(dialog.getByText("Picture 3 of 3 for The Triforce")).toBeVisible();
+    await expect(dialog.queryByText(/couldn't be loaded/)).toBeNull();
+    // At the end, the arrow keys still work, and after a picture couldn't be saved.
+    await userEvent.keyboard("{ArrowLeft}");
+    await expect(dialog.getByText("Picture 2 of 3 for The Triforce")).toBeVisible();
+    mocked(api.pickFoundArt).mockRejectedValueOnce(new Error("The disk is full"));
+    await userEvent.click(dialog.getByRole("button", { name: "Use this" }));
+    await screen.findByText("Couldn't save the picture");
+    await userEvent.keyboard("{ArrowRight}");
+    await expect(dialog.getByText("Picture 3 of 3 for The Triforce")).toBeVisible();
+
+    await userEvent.click(dialog.getByRole("button", { name: "Use this" }));
+    await expect(api.pickFoundArt).toHaveBeenLastCalledWith(hyrule.id, 0, 3, defaultSettings);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // The magnifier that opened it is put away with the rest.
+    await waitFor(() =>
+      expect(canvas.getByRole("button", { name: "Other pictures for The Triforce" })).toHaveFocus(),
+    );
+    await expect(canvas.getByAltText("The art picked for The Triforce")).toBeVisible();
+  },
+};
+
 /** A search that finds nothing says what to do next. */
 export const FindsNothing: Story = {
   beforeEach: () => {
@@ -206,6 +311,8 @@ export const ChangesTheSearch: Story = {
   play: async ({ canvas }) => {
     await userEvent.click(canvas.getByRole("button", { name: "Search options" }));
     const dialog = within(await screen.findByRole("dialog"));
+    // The keyboard is in the dialog from the start.
+    await waitFor(() => expect(dialog.getByLabelText("Deck's name")).toHaveFocus());
     await userEvent.type(dialog.getByLabelText("Deck's name"), " again");
     await userEvent.type(dialog.getByLabelText("Leave out"), "chibi");
     await userEvent.type(dialog.getByLabelText("Wikis"), "zeldawiki.wiki");

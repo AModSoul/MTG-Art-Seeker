@@ -528,6 +528,7 @@ mod tests {
             }),
             print: None,
             version: 1,
+            bytes: None,
         });
         row
     }

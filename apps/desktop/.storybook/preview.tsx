@@ -87,6 +87,7 @@ const preview: Preview = {
     mocked(api.searchBoardArt).mockResolvedValue([]);
     mocked(api.stopBoardSearch).mockResolvedValue();
     mocked(api.searchRowArt).mockResolvedValue({ art: [], trouble: [] });
+    mocked(api.viewFoundArt).mockRejectedValue(new Error("No decks in Storybook"));
     mocked(api.pickFoundArt).mockRejectedValue(new Error("No decks in Storybook"));
     mocked(api.openFoundArt).mockResolvedValue();
     mocked(api.openBraveKeys).mockResolvedValue();
