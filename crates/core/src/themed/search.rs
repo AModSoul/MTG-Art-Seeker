@@ -8,7 +8,8 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::wishlist::Theme;
+use super::{wishlist::Theme, young};
+use crate::text::fold;
 
 /// Where the user can look for art of a wish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -54,9 +55,19 @@ impl ThemedSite {
 /// nothing older is generated.
 const BEFORE_GENERATED: &str = "2022-07-01";
 
-/// Leaves out what sexualises the young, whatever the user allows. Wallhaven's
-/// answers say nothing of what's in a picture, so it can't be told by them.
-pub(super) const NEVER_ON_WALLHAVEN: &str = " -loli -shota";
+/// Whether Wallhaven may be asked for `words` with what isn't safe for work, if `nsfw`
+/// allows it, and what to add to them: it doesn't say what's in the pictures it finds,
+/// so the search itself has to leave out what's never to be shown.
+pub(super) fn on_wallhaven(words: &str, nsfw: bool) -> (bool, &'static str) {
+    if nsfw && !young::is_mentioned(words) {
+        (true, " -loli -shota -child -children -young -kid -teen -baby")
+    } else if fold(words).split(' ').any(|word| word == "shota") {
+        // Someone's name, which it couldn't find without.
+        (false, " -loli")
+    } else {
+        (false, " -loli -shota")
+    }
+}
 
 /// Where to open `site` to look for `wish`, something from `theme`. `None`
 /// when there's nothing to look for. Unless `nsfw`, for what's safe for work, on
@@ -122,18 +133,21 @@ pub fn search_url(site: ThemedSite, wish: &str, theme: &Theme, nsfw: bool) -> Op
                 &[("tags", &format!("*{}* {second}", tag(wish)))],
             )
         }
-        ThemedSite::Wallhaven => with(
-            "https://wallhaven.cc/search",
-            &[
-                ("q", &format!("{words}{without}{NEVER_ON_WALLHAVEN}")),
-                // General and anime, not photos of people.
-                ("categories", "110"),
-                // Safe for work, nearly so, and not: it shows the last only to those
-                // signed in.
-                ("purity", if nsfw { "111" } else { "100" }),
-                ("sorting", "relevance"),
-            ],
-        ),
+        ThemedSite::Wallhaven => {
+            let (nsfw, never) = on_wallhaven(&words, nsfw);
+            with(
+                "https://wallhaven.cc/search",
+                &[
+                    ("q", &format!("{words}{without}{never}")),
+                    // General and anime, not photos of people.
+                    ("categories", "110"),
+                    // Safe for work, nearly so, and not: it shows the last only to those
+                    // signed in.
+                    ("purity", if nsfw { "111" } else { "100" }),
+                    ("sorting", "relevance"),
+                ],
+            )
+        }
     })
 }
 
@@ -260,6 +274,19 @@ mod tests {
         for site in ThemedSite::ALL {
             assert!(is_search(&castle(site)), "{}", site.name());
         }
+    }
+
+    #[test]
+    fn keeps_the_young_out_of_what_wallhaven_finds() {
+        let asked = |words, nsfw| {
+            let (nsfw, never) = on_wallhaven(words, nsfw);
+            (nsfw, never.contains("-shota"), never.contains("-child"))
+        };
+        assert_eq!(asked("Hyrule Castle", false), (false, true, false));
+        assert_eq!(asked("Hyrule Castle", true), (true, true, true));
+        // Not without what it's asked for, and so only what's safe for work.
+        assert_eq!(asked("Young Link", true), (false, true, false));
+        assert_eq!(asked("Shota Aizawa", true), (false, false, false));
     }
 
     #[test]

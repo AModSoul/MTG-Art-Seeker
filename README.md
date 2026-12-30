@@ -133,10 +133,10 @@ you do a larger copy.
 
 **Safe Search** is on until you switch it to **Allow NSFW**, under **Themed decks** in the settings,
 and confirm it. On, the app asks each art site only for what it rates as safe for work, and doesn't
-ask Bluesky, where nobody rates what's posted. It goes by the sites' own ratings, so a picture that's
-rated wrongly can still get through, and wikis aren't filtered. **Look on a site** asks Google, Pixiv, Danbooru and Wallhaven for the same; ArtStation
-and DeviantArt go by your own settings there. Switching it back removes the pictures found without
-it, but not those you picked.
+ask Bluesky, where nobody rates what's posted. It goes by the sites' own ratings, so a picture
+that's rated wrongly can still get through, and wikis aren't filtered. **Look on a site** asks
+Google, Pixiv, Danbooru and Wallhaven for the same; ArtStation and DeviantArt go by your own
+settings there. Switching it back removes the pictures found without it, but not those you picked.
 
 The deck's search options say which wikis to look in, and what to leave out. The app drops what a
 site or its poster says is generated, and says when a picture was posted, but it can't tell for you:

@@ -17,13 +17,12 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU32, Ordering},
-        Arc, LazyLock, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard,
     },
     time::{Duration, SystemTime},
 };
 
 use futures::{future::join_all, stream, StreamExt};
-use regex::Regex;
 use reqwest::Url;
 use serde::Serialize;
 use tokio::sync::{OnceCell, Semaphore};
@@ -34,6 +33,7 @@ use super::{
     board::BoardRow,
     save::{artist_from_page, ArtShape, PrintQuality, PrintSize},
     wishlist::{Theme, WishKind},
+    young,
 };
 use crate::{
     engine::TempFile,
@@ -84,9 +84,8 @@ impl FoundSite {
         Self::Safebooru,
     ];
 
-    /// Whether it rates its pictures well enough to be asked for only what's safe
-    /// for work.
-    fn is_rated(self) -> bool {
+    /// Whether it's asked with Safe Search on: not where nobody rates what's posted.
+    fn is_for_safe_search(self) -> bool {
         self != Self::Bluesky
     }
 
@@ -128,7 +127,8 @@ pub struct Candidate {
     maybe_generated: bool,
     /// Whether the search that found it could find what isn't safe for work.
     nsfw: bool,
-    /// Whether nobody says it's for everyone, or someone says it isn't.
+    /// Whether it's from a site that rates its pictures, or could, and isn't rated as
+    /// for everyone.
     maybe_adult: bool,
     year: Option<u16>,
     /// Everything it's called or tagged, for [`Theme::leave_out`].
@@ -254,27 +254,6 @@ pub enum SearchEvent {
     Finished { trouble: Vec<SiteTrouble> },
 }
 
-/// Words for pictures that sexualise the young, which are never shown, whatever the
-/// user allows.
-const NEVER: [&str; 4] = ["loli", "lolicon", "shotacon", "toddlercon"];
-/// Words for the young, and more for the same that also mean something else (Shota is
-/// a name). They're never shown of a picture that isn't known to be for everyone.
-const YOUNG: [&str; 13] = [
-    "shota",
-    "underage",
-    "minor",
-    "minors",
-    "young",
-    "child",
-    "children",
-    "kid",
-    "kids",
-    "toddler",
-    "baby",
-    "preteen",
-    "schoolgirl",
-];
-
 /// Numbers candidates for the whole session.
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
@@ -359,18 +338,18 @@ impl Candidate {
             && is_web_url(&self.thumb)
             && self.size.map_or(true, |size| PrintSize::of(size).dpi >= LEAST_DPI)
             && self.fits(theme)
-            && !NEVER.into_iter().any(has)
-            && !(self.maybe_adult && (YOUNG.into_iter().any(has) || self.is_young_in_japanese()))
+            && !self.has_young()
             && !theme.left_out().map(fold).any(|word| !word.is_empty() && has(&word))
     }
 
-    /// [`YOUNG`] in Japanese, which has no spaces. The first two are also in other
-    /// words written in katakana, such as Gloria and Florida.
-    fn is_young_in_japanese(&self) -> bool {
-        static YOUNG: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new("(^|[^ァ-ヶー])(ロリ|ショタ)(コン|[^ァ-ヶー]|$)|幼女|子供").expect("a valid pattern")
-        });
-        YOUNG.is_match(&self.title) || YOUNG.is_match(&self.words)
+    /// Whether what's said of it is reason to never show it.
+    fn has_young(&self) -> bool {
+        let is_so = if self.maybe_adult {
+            young::is_mentioned
+        } else {
+            young::is_sexualised
+        };
+        is_so(&self.title) || is_so(&self.words)
     }
 
     /// Whether it's certain to be the same picture as `other`.
@@ -484,7 +463,7 @@ impl<'a> Finder<'a> {
         sites
             .iter()
             .copied()
-            .filter(|site| self.nsfw || site.is_rated())
+            .filter(|site| self.nsfw || site.is_for_safe_search())
             .collect()
     }
 

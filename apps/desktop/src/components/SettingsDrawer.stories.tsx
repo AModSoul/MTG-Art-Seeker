@@ -385,8 +385,8 @@ export const AllowsNsfw: Story = {
       expect(api.saveSettings).toHaveBeenLastCalledWith({ ...defaultSettings, allowNsfw: true }),
     );
 
-    // Going back needs no asking.
-    await userEvent.click(nsfw);
+    // Going back needs no asking, by its own name too.
+    await userEvent.click(decks.getByText("Safe Search"));
     await expect(nsfw).not.toBeChecked();
     await expect(screen.queryByRole("alertdialog")).toBeNull();
     await waitFor(() => expect(api.saveSettings).toHaveBeenLastCalledWith(defaultSettings));

@@ -233,22 +233,24 @@ picture's size, its small picture's is used. There are two ways to choose by sha
 It's on until the user turns it off, which they're warned about and have to confirm. It's one of the
 app's settings (`allowNsfw`), not the deck's, so a wish list can't turn it off.
 
-| Site          | On                                                                                | Off                                                                    |
-| ------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| Danbooru      | Its all-ages site, rated general, without swimsuits or underwear                  | All of Danbooru                                                        |
-| Safebooru.org | The same, by its own ratings                                                      | All of it                                                              |
-| Wallhaven     | Safe for work                                                                     | Its "sketchy" too. The rest needs a key, or signing in on its own site |
-| DeviantArt    | What it rates as not for adults only                                              | Anything it doesn't blur                                               |
-| Bluesky       | Not asked: only a poster, or a moderator after the fact, says what isn't safe     | Asked. Posts whose author hides them from visitors are left out        |
-| The web       | Brave's strict filter                                                             | No filter                                                              |
-| Wikis         | As they are                                                                       | The same                                                               |
-| By hand       | Google's SafeSearch, Pixiv's all-ages search, and Danbooru and Wallhaven as above | No filter. ArtStation and DeviantArt always go by the user's account   |
+| Site          | On                                                                                                                | Off                                                                    |
+| ------------- | ----------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Danbooru      | Its all-ages site, rated general, without swimsuits or underwear                                                  | All of Danbooru                                                        |
+| Safebooru.org | The same, by its own ratings                                                                                      | All of it                                                              |
+| Wallhaven     | Safe for work                                                                                                     | Its "sketchy" too. The rest needs a key, or signing in on its own site |
+| DeviantArt    | What it rates as not for adults only                                                                              | Anything it doesn't blur                                               |
+| Bluesky       | Not asked: only a poster, or a moderator after the fact, says what isn't safe                                     | Asked. Posts whose author hides them from visitors are left out        |
+| The web       | Brave's strict filter                                                                                             | No filter                                                              |
+| Wikis         | As they are                                                                                                       | The same                                                               |
+| By hand       | Google's SafeSearch, Pixiv's all-ages search, Danbooru's all-ages site, and what Wallhaven rates as safe for work | No filter. ArtStation and DeviantArt always go by the user's account   |
 
 - **It goes by what each site says.** The app doesn't look at the pictures, so one that's rated
   wrongly gets through.
-- **What's labelled as sexualising the young is left out of every search the app makes**, on or off, and so is any
-  picture whose tags or words speak of a child, unless it's rated for everyone. Wallhaven doesn't say
-  what's in a picture, so its search is asked to leave those out.
+- **What's labelled as sexualising the young is left out of every search the app makes**, on or off,
+  and so is a picture whose tags or words speak of a child, unless it's rated for everyone
+  (`themed::young`). So with it off, a wish such as Kid Icarus can find less on Bluesky and the web.
+  Wallhaven doesn't say what's in a picture, so its search is asked to leave those out, and is only
+  asked for what's safe for work if the wish itself speaks of a child.
 - **Turning it back on** stops the searches still going without it, and removes what they and others
   found (`find::kept`). What was picked stays.
 

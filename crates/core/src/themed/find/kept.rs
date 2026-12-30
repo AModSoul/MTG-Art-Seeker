@@ -87,10 +87,12 @@ impl Kept {
         if search.over.is_cancelled() {
             return None;
         }
-        // Its deck may have been deleted.
-        let Some(found) = self.row(board, row) else {
+        // It may have been deleted.
+        let Some(rows) = self.rows.get_mut(board) else {
             return Some((Vec::new(), 0));
         };
+        // What was here may have gone when Safe Search was turned on.
+        let found = rows.entry(row).or_default();
         let from = found.art.len();
         add(&mut found.art, more);
         // Another search may have put others in their place, and those that were
@@ -114,6 +116,10 @@ impl Kept {
             rows.retain(|_, row| {
                 let before = row.art.len();
                 row.art.retain(|art| !art.nsfw);
+                if row.art.len() < before {
+                    // Those that went are to be found again, if they're allowed again.
+                    row.rest = Rest::default();
+                }
                 before == 0 || !row.art.is_empty()
             });
         }
@@ -171,6 +177,41 @@ mod tests {
         assert!(kept.get("deck", 0, all[2].id).is_none());
         assert!(kept.row("deck", 1).is_none());
         assert!(kept.row("deck", 2).is_some());
+    }
+
+    #[test]
+    fn starts_over_for_a_row_that_lost_some() {
+        let mut kept = Kept::default();
+        let safe = kept.allow(false);
+        kept.replace("deck", 0, found(&["a"], false), &safe).unwrap();
+        kept.replace("deck", 1, found(&["b"], false), &safe).unwrap();
+        let nsfw = kept.allow(true);
+        let rest = || Rest {
+            sites: HashMap::from([(FoundSite::Danbooru, Default::default())]),
+            ..Rest::default()
+        };
+        kept.extend("deck", 0, &[], found(&["c"], true), rest(), &nsfw).unwrap();
+        kept.row("deck", 0).unwrap().rest = rest();
+        kept.row("deck", 1).unwrap().rest = rest();
+        kept.turn_safe_search_on();
+        assert!(kept.row("deck", 0).unwrap().rest.sites.is_empty());
+        assert_eq!(kept.row("deck", 1).unwrap().rest.sites.len(), 1);
+    }
+
+    #[test]
+    fn keeps_what_a_safe_search_finds_for_a_row_that_was_removed() {
+        let mut kept = Kept::default();
+        let safe = kept.allow(false);
+        kept.replace("deck", 0, found(&["a"], false), &safe).unwrap();
+        let (shown, _) = kept.so_far("deck", 0, &safe);
+        let nsfw = kept.allow(true);
+        kept.replace("deck", 0, found(&["b"], true), &nsfw).unwrap();
+        kept.turn_safe_search_on();
+        let (all, from) = kept
+            .extend("deck", 0, &shown, found(&["c"], false), Rest::default(), &safe)
+            .unwrap();
+        assert_eq!((all.len(), from), (1, 0));
+        assert!(kept.get("deck", 0, all[0].id).is_some());
     }
 
     #[test]

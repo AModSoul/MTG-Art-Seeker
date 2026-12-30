@@ -60,11 +60,18 @@ impl Themed {
         })
     }
 
-    /// Notes that the user is looking for the row `at` by hand.
-    fn look_by_hand(&self, at: &RowAt) {
+    /// Notes that the user is looking for the row `at` by hand. Whether that's new to
+    /// the search for its board.
+    fn look_by_hand(&self, at: &RowAt) -> bool {
+        let mut searching = lock(&self.searching);
+        searching.board == at.board && searching.by_hand.insert(at.row)
+    }
+
+    /// Leaves the row `at` to the search for its board after all.
+    fn leave_to_board(&self, at: &RowAt) {
         let mut searching = lock(&self.searching);
         if searching.board == at.board {
-            searching.by_hand.insert(at.row);
+            searching.by_hand.remove(&at.row);
         }
     }
 
@@ -565,12 +572,18 @@ pub async fn search_row_art(
     let dir = finder::found_art_dir(&app).map_err(|e| e.to_string())?;
     let finder =
         Finder::new(&state.http, board.theme, settings.brave_key.as_deref(), &dir).allowing_nsfw(settings.allow_nsfw);
-    state.themed.look_by_hand(&at);
+    let is_new = state.themed.look_by_hand(&at);
     let search = lock(&state.themed.found).allow(settings.allow_nsfw);
+    let stopped = || {
+        if is_new {
+            state.themed.leave_to_board(&at);
+        }
+        Ok(None)
+    };
     let found = if more {
         let (shown, mut rest) = lock(&state.themed.found).so_far(&at.board, at.row, &search);
         let more = tokio::select! {
-            () = search.over.cancelled() => return Ok(None),
+            () = search.over.cancelled() => return stopped(),
             more = finder.find_more(&row, &wish, &shown, &mut rest) => more,
         };
         state.themed.look_by_hand(&at);
@@ -580,7 +593,7 @@ pub async fn search_row_art(
             .map(|(art, from)| (art, from, ended))
     } else {
         let art = tokio::select! {
-            () = search.over.cancelled() => return Ok(None),
+            () = search.over.cancelled() => return stopped(),
             art = finder.find(&row, Some(&wish)) => art,
         };
         // Again, for a search of the board that began meanwhile.

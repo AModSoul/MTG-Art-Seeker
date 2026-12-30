@@ -26,7 +26,16 @@ export function SafeSearch() {
   return (
     <Stack gap="1.5">
       <HStack gap="2.5" fontSize="sm" fontWeight="medium">
-        <Text as="span" aria-hidden color={allowed ? "fg.muted" : "fg"}>
+        {/* A way back for a pointer; the switch, which says what it does, is everyone's. */}
+        <Text
+          as="span"
+          aria-hidden
+          color={allowed ? "fg.muted" : "fg"}
+          cursor={allowed ? "pointer" : undefined}
+          onClick={() => {
+            if (allowed) void allowNsfw(false);
+          }}
+        >
           Safe Search
         </Text>
         <Switch
@@ -52,7 +61,8 @@ export function SafeSearch() {
       </HStack>
       <Text id={help} fontSize="xs" color="fg.muted">
         With Safe Search, art sites are asked only for what they rate as safe for work, and Bluesky
-        isn't searched. Wikis aren't filtered.
+        isn't searched. Wikis aren't filtered, and what you see when you look on ArtStation or
+        DeviantArt goes by your account there.
       </Text>
       <DialogRoot
         role="alertdialog"

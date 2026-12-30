@@ -13,7 +13,7 @@ use crate::{
     text::{decode_entities, fold, strip_tags},
     themed::{
         save::ArtShape,
-        search::{quoted, tag, with_theme, NEVER_ON_WALLHAVEN},
+        search::{on_wallhaven, quoted, tag, with_theme},
         wishlist::{Theme, WishKind},
     },
     Error, Result,
@@ -180,7 +180,8 @@ const SUGGESTIVE: [&str; 3] = ["swimsuit", "bikini", "underwear"];
 const NEVER: [&str; 3] = ["loli", "shota", "toddlercon"];
 
 /// Tags of the young, as is any that begins `young_`: `young_link`. They're only
-/// found in pictures rated for everyone with nothing suggestive in them.
+/// found in pictures rated for everyone with nothing suggestive in them. What's
+/// said in words is seen to by [`young`](crate::themed::young).
 const YOUNG: [&str; 5] = ["child", "aged_down", "baby", "toddler", "kindergarten_uniform"];
 
 /// Whether a picture with `tags` is left out of `query`'s answers. `is_general` is
@@ -449,6 +450,7 @@ async fn danbooru_posts(http: &Http, query: &Query<'_>, tags: &str) -> Result<Ve
                 year: year(&post.created_at),
                 words: post.tag_string.replace('_', " "),
                 md5: post.md5,
+                maybe_adult: post.rating != "g",
                 ..Candidate::on(FoundSite::Danbooru)
             };
             // Dropped here, so that those left are counted.
@@ -563,6 +565,7 @@ async fn safebooru_posts(http: &Http, query: &Query<'_>, also: &str) -> Result<V
                 year: post.created_at.rsplit(' ').next().and_then(year),
                 words: text.replace('_', " "),
                 md5: post.hash,
+                maybe_adult: post.rating != "general",
                 ..Candidate::on(FoundSite::Safebooru)
             };
             // Dropped here, so that those left are counted.
@@ -604,13 +607,15 @@ pub(super) async fn wallhaven(http: &Http, query: &Query<'_>) -> Result<Vec<Cand
         .left_out()
         .map(|word| format!(" -{}", quoted(word)))
         .collect();
-    let words = format!("{}{without}{NEVER_ON_WALLHAVEN}", query.words());
+    let words = query.words();
+    let (nsfw, never) = on_wallhaven(&words, query.nsfw);
+    let words = format!("{words}{without}{never}");
     let page = query.page().to_string();
     let mut asked = vec![
         ("q", words.as_str()),
         ("categories", "110"),
         // Safe for work, and what's nearly so: the rest needs a key.
-        ("purity", if query.nsfw { "110" } else { "100" }),
+        ("purity", if nsfw { "110" } else { "100" }),
         ("sorting", "relevance"),
         ("atleast", "1000x700"),
         ("page", &page),
@@ -1087,6 +1092,7 @@ mod tests {
         let found = deviations(&feed, &Query { nsfw: true, ..query });
         let images: Vec<&str> = found.iter().map(|art| art.image.as_str()).collect();
         assert_eq!(images, ["https://x/1.jpg?t=1&u=2", "https://x/2.jpg"]);
+        assert!(!found[0].maybe_adult && found[1].maybe_adult);
     }
 
     #[test]

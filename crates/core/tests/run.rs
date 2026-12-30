@@ -3321,9 +3321,11 @@ async fn finds_what_isnt_safe_for_work_only_if_allowed() {
     let servers = Servers::start().await;
     let cdn = &servers.cdn;
     let at = |path: &str| format!("{}{path}", cdn.uri());
-    for seed in 1..=9 {
+    for seed in 1..=10 {
         answer(cdn, &format!("/small/{seed}"), picture(seed)).await;
     }
+    // The next few look too much like one of those.
+    answer(cdn, "/small/11", picture(51)).await;
     let post = |id: u32, rating: &str, tags: &str| {
         json!({
             "id": id, "rating": rating, "score": 100 - id, "file_url": at(&format!("/full/{id}")), "file_ext": "png",
@@ -3357,15 +3359,28 @@ async fn finds_what_isnt_safe_for_work_only_if_allowed() {
             "path": at(&format!("/full/{id}")), "thumbs": { "original": at(&format!("/small/{id}")) },
         }] })
     };
-    for (purity, id) in [("100", 5), ("110", 6)] {
+    for (purity, id, without) in [
+        ("100", 5, "Triforce zelda -loli -shota"),
+        (
+            "110",
+            6,
+            "Triforce zelda -loli -shota -child -children -young -kid -teen -baby",
+        ),
+    ] {
         Mock::given(path("/wallhaven/api/v1/search"))
             .and(query_param("purity", purity))
-            .and(query_param("q", "Triforce zelda -loli -shota"))
+            .and(query_param("q", without))
             .respond_with(ResponseTemplate::new(200).set_body_json(wallpaper(id)))
             .mount(cdn)
             .await;
     }
     let safebooru = "/safebooru/index.php";
+    let other = |id: u32, tags: &str| {
+        json!({
+            "id": id, "rating": "questionable", "width": 5024, "height": 3678, "image": "a.jpg", "tags": tags,
+            "file_url": at(&format!("/full/{id}")), "preview_url": at(&format!("/small/{id}")),
+        })
+    };
     asked(
         safebooru,
         "tags",
@@ -3373,7 +3388,13 @@ async fn finds_what_isnt_safe_for_work_only_if_allowed() {
         json!([]),
     )
     .await;
-    asked(safebooru, "tags", "triforce* sort:score:desc -ai-generated", json!([])).await;
+    asked(
+        safebooru,
+        "tags",
+        "triforce* sort:score:desc -ai-generated",
+        json!([other(10, "triforce zelda kids"), other(11, "triforce zelda")]),
+    )
+    .await;
     // The first again by its looks alone; one that doesn't name it; one said to be
     // nude; and one whose poster doesn't want visitors to see it.
     let sky = |id: u32, small: u32, text: &str, label: Option<&str>| {
@@ -3390,7 +3411,7 @@ async fn finds_what_isnt_safe_for_work_only_if_allowed() {
             sky(21, 8, "Good morning", None),
             sky(7, 7, "Triforce", Some("nudity")),
             sky(8, 8, "Triforce", Some("!no-unauthenticated")),
-            sky(22, 8, "The Triforce, and a young Link", Some("nudity")),
+            sky(22, 8, "The Triforce #YoungLink", Some("nudity")),
             sky(23, 8, "Triforce #ロリ", None),
             sky(24, 8, "Triforce lolicon", None),
             sky(9, 9, "Triforce グロリア", None),
@@ -3400,15 +3421,27 @@ async fn finds_what_isnt_safe_for_work_only_if_allowed() {
         .expect(4)
         .mount(cdn)
         .await;
-    let web = |id: u32| {
-        json!({ "results": [{
-            "title": "Triforce", "url": "https://jane.example/", "thumbnail": { "src": at(&format!("/small/{id}")) },
+    let web = |id: u32, title: &str| {
+        json!({
+            "title": title, "url": "https://jane.example/", "thumbnail": { "src": at(&format!("/small/{id}")) },
             "properties": { "url": at(&format!("/full/{id}")) },
-        }] })
+        })
     };
     let brave = "/brave/res/v1/images/search";
-    asked(brave, "safesearch", "strict", web(1)).await;
-    asked(brave, "safesearch", "off", web(2)).await;
+    asked(
+        brave,
+        "safesearch",
+        "strict",
+        json!({ "results": [web(1, "Nayru as a child")] }),
+    )
+    .await;
+    asked(
+        brave,
+        "safesearch",
+        "off",
+        json!({ "results": [web(2, "Nayru"), web(3, "Nayru as a child")] }),
+    )
+    .await;
 
     let dir = tempfile::tempdir().unwrap();
     let http = servers.http();
@@ -3431,7 +3464,7 @@ async fn finds_what_isnt_safe_for_work_only_if_allowed() {
     assert_eq!(images(&found), [1, 5]);
     assert!(found.iter().all(|art| !FoundArt::from(art).nsfw));
     let found = finder(&theme, None).allowing_nsfw(true).find(&row, None).await;
-    assert_eq!(images(&found), [1, 2, 6, 7, 9]);
+    assert_eq!(images(&found), [1, 2, 6, 7, 9, 11]);
     assert!(found.iter().all(|art| FoundArt::from(art).nsfw));
 
     // What's left of one search is no use to the other.
@@ -3442,7 +3475,7 @@ async fn finds_what_isnt_safe_for_work_only_if_allowed() {
         .allowing_nsfw(true)
         .find_more(&row, "Triforce", &[], &mut rest)
         .await;
-    assert_eq!(images(&more), [1, 2, 6, 7, 9]);
+    assert_eq!(images(&more), [1, 2, 6, 7, 9, 11]);
 
     // A shape is asked for as well as the rating.
     let wide = Theme {
