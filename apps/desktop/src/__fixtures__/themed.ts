@@ -1,6 +1,7 @@
 import type { Board } from "@/bindings/Board";
 import type { BoardRow } from "@/bindings/BoardRow";
 import type { BoardSummary } from "@/bindings/BoardSummary";
+import type { FoundArt } from "@/bindings/FoundArt";
 
 /** A row with nothing found for it yet, for the others to start from. */
 const row: BoardRow = {
@@ -88,9 +89,55 @@ export const unknownRow: BoardRow = {
 export const hyrule: Board = {
   id: "18a1-2b",
   title: "Hyrule",
-  theme: { name: "The Legend of Zelda", search: "zelda" },
+  theme: { name: "The Legend of Zelda", search: "zelda", leaveOut: "", wikis: "" },
   rows: [wantedRow, pickedRow, smallRow, originalRow, unknownRow],
 };
+
+/** What was found for a row: official art, fan art, and a small preview of newer art. */
+export const foundArt: FoundArt[] = [
+  {
+    id: 1,
+    site: "wiki",
+    path: "/cache/found/found-1.jpg",
+    title: "ALttP Triforce Artwork",
+    artist: "",
+    size: { width: 1441, height: 1432 },
+    print: { dpi: 688, quality: "good" },
+    official: true,
+    largerOnPage: false,
+    maybeGenerated: false,
+    year: null,
+    hasPage: true,
+  },
+  {
+    id: 2,
+    site: "danbooru",
+    path: "/cache/found/found-2.jpg",
+    title: "triforce",
+    artist: "jane doe",
+    size: { width: 2894, height: 4093 },
+    print: { dpi: 1382, quality: "good" },
+    official: false,
+    largerOnPage: false,
+    maybeGenerated: false,
+    year: 2019,
+    hasPage: true,
+  },
+  {
+    id: 3,
+    site: "deviantart",
+    path: "/cache/found/found-3.jpg",
+    title: "The Golden Power",
+    artist: "Mary-Major",
+    size: { width: 600, height: 420 },
+    print: { dpi: 274, quality: "small" },
+    official: false,
+    largerOnPage: true,
+    maybeGenerated: true,
+    year: 2026,
+    hasPage: true,
+  },
+];
 
 export const summaries: BoardSummary[] = [
   { id: hyrule.id, title: "Hyrule", rows: 103, picked: 34 },

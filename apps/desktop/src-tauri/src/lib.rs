@@ -986,6 +986,10 @@ pub fn run() {
             // The main window shows a page's images for the user to choose from.
             app.asset_protocol_scope()
                 .allow_directory(finder::page_images_dir(app.handle())?, false)?;
+            // And the pictures found for a themed deck.
+            let found_art = finder::found_art_dir(app.handle())?;
+            std::fs::create_dir_all(&found_art)?;
+            app.asset_protocol_scope().allow_directory(found_art, false)?;
             // Scryfall publishes new card data daily; until the first copy is
             // in, runs ask Scryfall about each card.
             tauri::async_runtime::spawn(async move {
@@ -1029,9 +1033,17 @@ pub fn run() {
             themed::create_board,
             themed::open_board,
             themed::delete_board,
+            themed::edit_board,
             themed::edit_board_row,
+            themed::correct_board_card,
             themed::credit_board_row,
             themed::find_themed_art,
+            themed::search_board_art,
+            themed::stop_board_search,
+            themed::search_row_art,
+            themed::pick_found_art,
+            themed::open_found_art,
+            themed::open_brave_keys,
             themed::open_board_page,
             themed::board_credits,
             themed::send_board_to_card_anvil,

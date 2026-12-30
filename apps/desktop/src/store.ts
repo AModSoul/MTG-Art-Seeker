@@ -457,6 +457,15 @@ export async function openCardAnvilSite() {
   }
 }
 
+/** Opens the page to get a key for Brave's search. */
+export async function openBraveKeys() {
+  try {
+    await api.openBraveKeys();
+  } catch (error) {
+    showError("Couldn't open Brave's website", error);
+  }
+}
+
 /** `n` of `noun`, counted: "1 image", "1,200 images". */
 function count(n: number, noun: string): string {
   return `${n.toLocaleString()} ${noun}${n === 1 ? "" : "s"}`;

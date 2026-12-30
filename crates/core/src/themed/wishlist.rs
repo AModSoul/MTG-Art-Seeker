@@ -37,6 +37,12 @@ pub struct Theme {
     pub name: String,
     /// The words added to each search, `zelda`; the name when blank.
     pub search: String,
+    /// What no picture may be called or tagged, separated by commas:
+    /// `chibi, cosplay`.
+    pub leave_out: String,
+    /// The addresses of wikis about it, separated by commas, for its official
+    /// art: `zelda.fandom.com`.
+    pub wikis: String,
 }
 
 impl Theme {
@@ -47,6 +53,20 @@ impl Theme {
             words => words,
         }
     }
+
+    /// The words of [`Self::leave_out`].
+    pub fn left_out(&self) -> impl Iterator<Item = &str> {
+        parts(&self.leave_out)
+    }
+
+    /// The addresses in [`Self::wikis`].
+    pub fn wiki_addresses(&self) -> impl Iterator<Item = &str> {
+        parts(&self.wikis)
+    }
+}
+
+fn parts(text: &str) -> impl Iterator<Item = &str> {
+    text.split([',', '\n']).map(str::trim).filter(|part| !part.is_empty())
 }
 
 /// One of the deck's cards.
@@ -466,7 +486,14 @@ fn card_in(row: &csv::StringRecord, columns: &[(Column, usize)]) -> Option<WishC
         quantity: count(cell(Column::Quantity)).unwrap_or(1),
         nickname: nickname.to_owned(),
         from: cell(Column::From).to_owned(),
-        idea: idea(cell(Column::Idea)),
+        idea: if columns.iter().any(|(column, _)| *column == Column::Idea) {
+            idea(cell(Column::Idea))
+        } else if cell(Column::Nickname).is_empty() {
+            Idea::Undecided
+        } else {
+            // A list that never says is only of what was settled on.
+            Idea::Decided
+        },
         wishes: wishes.collect(),
         notes: cell(Column::Notes).to_owned(),
         link: cell(Column::Link).to_owned(),
@@ -498,6 +525,15 @@ fn idea(text: &str) -> Idea {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn takes_a_list_that_never_says_as_decided() {
+        let list = read("Card Name\tNickname\nSol Ring\tTriforce\nForest\t\n").unwrap();
+        let ideas: Vec<Idea> = list.cards.iter().map(|card| card.idea).collect();
+        assert_eq!(ideas, [Idea::Decided, Idea::Undecided]);
+        let list = read("Card Name\tNickname\tIdea\nSol Ring\tTriforce\t\n").unwrap();
+        assert_eq!(list.cards[0].idea, Idea::Undecided);
+    }
 
     fn names(wishes: &[Wish]) -> Vec<&str> {
         wishes.iter().map(|wish| wish.name.as_str()).collect()

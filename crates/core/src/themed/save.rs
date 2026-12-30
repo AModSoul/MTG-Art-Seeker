@@ -78,7 +78,7 @@ const ART_BOX: (u32, u32) = (2512, 1839);
 const SHEET_DPI: u32 = 1200;
 
 impl PrintSize {
-    fn of(size: ImageSize) -> Self {
+    pub fn of(size: ImageSize) -> Self {
         let across = |pixels: u32, of: u32| u64::from(SHEET_DPI) * u64::from(pixels) / u64::from(of);
         // The side that has to be stretched the most to fill the box.
         let dpi = across(size.width, ART_BOX.0).min(across(size.height, ART_BOX.1));
@@ -94,7 +94,8 @@ impl PrintSize {
 }
 
 /// Saves the image at `downloaded`, which the user picked at `image_url` on
-/// `page`, as the art of `row`, a row of `board`. `downloaded` is left where it
+/// `page`, as the art of `row`, a row of `board`, by `artist`, or whoever `page`
+/// says when that isn't known. `downloaded` is left where it
 /// is, and so is the file of the row's last pick, unless this one takes its
 /// name: once the board is saved, [`discard`] it.
 pub async fn save_pick(
@@ -104,6 +105,7 @@ pub async fn save_pick(
     downloaded: &Path,
     image_url: &str,
     page: Option<&str>,
+    artist: Option<&str>,
 ) -> Result<PickedArt> {
     let face = face_of(row)?;
     let mut head = Vec::with_capacity(12);
@@ -119,9 +121,10 @@ pub async fn save_pick(
     let page = page
         .filter(|page| is_web_url(page) && !is_search(page))
         .map(str::to_owned);
-    let artist = page
-        .as_deref()
-        .and_then(artist_from_page)
+    let artist = artist
+        .map(str::to_owned)
+        .filter(|artist| !artist.is_empty())
+        .or_else(|| page.as_deref().and_then(artist_from_page))
         // The list's credit is for the picture it links.
         .or_else(|| (!row.link.is_empty() && page.as_deref() == Some(&row.link)).then(|| row.artist.clone()))
         .unwrap_or_default();
@@ -312,6 +315,7 @@ mod tests {
             &first,
             "https://cdn.example.com/1.png",
             Some(page),
+            None,
         )
         .await
         .unwrap();
@@ -328,7 +332,7 @@ mod tests {
         assert!(first.exists());
 
         // Another row for the same printing leaves the first's file alone.
-        let other = save_pick(&settings, &board, &row, &first, "blob:https://x/1", Some(page))
+        let other = save_pick(&settings, &board, &row, &first, "blob:https://x/1", Some(page), None)
             .await
             .unwrap();
         assert_eq!(other.path, path("Sol Ring (jane) [TRC] {499} (1).png"));
@@ -337,9 +341,17 @@ mod tests {
         // A new pick takes the place of its old one.
         row.pick = Some(pick.clone());
         let second = png(dir.path(), "second.png", 200, 100);
-        let pick = save_pick(&settings, &board, &row, &second, "https://cdn.example.com/2.png", None)
-            .await
-            .unwrap();
+        let pick = save_pick(
+            &settings,
+            &board,
+            &row,
+            &second,
+            "https://cdn.example.com/2.png",
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(pick.path, path("Sol Ring (Unknown Artist) [TRC] {499}.png"));
         assert_eq!(pick.artist, "");
         assert_eq!(pick.print.unwrap().quality, PrintQuality::Small);
@@ -351,9 +363,17 @@ mod tests {
         assert!(!Path::new(&old.path).exists() && Path::new(&pick.path).exists());
 
         // The next can have its name, and is told apart by its version.
-        let again = save_pick(&settings, &board, &row, &first, "https://cdn.example.com/1.png", None)
-            .await
-            .unwrap();
+        let again = save_pick(
+            &settings,
+            &board,
+            &row,
+            &first,
+            "https://cdn.example.com/1.png",
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!((&again.path, again.version), (&pick.path, 3));
         discard(&pick, Some(&again)).await;
         assert!(Path::new(&again.path).exists());
@@ -382,7 +402,7 @@ mod tests {
         let save = |row: BoardRow| {
             let (settings, board, text) = (settings.clone(), board.clone(), text.clone());
             async move {
-                save_pick(&settings, &board, &row, &text, "https://example.com/", None)
+                save_pick(&settings, &board, &row, &text, "https://example.com/", None, None)
                     .await
                     .unwrap_err()
                     .to_string()
@@ -408,9 +428,17 @@ mod tests {
             ("https://example.com/art", "Jane Doe"),
             ("https://example.com/other", ""),
         ] {
-            let pick = save_pick(&settings, &board, &row, &image, "https://example.com/a.png", Some(page))
-                .await
-                .unwrap();
+            let pick = save_pick(
+                &settings,
+                &board,
+                &row,
+                &image,
+                "https://example.com/a.png",
+                Some(page),
+                None,
+            )
+            .await
+            .unwrap();
             assert_eq!(pick.artist, artist);
         }
     }
@@ -428,6 +456,7 @@ mod tests {
             &image,
             "https://example.com/a.png",
             Some(search),
+            None,
         )
         .await
         .unwrap();

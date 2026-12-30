@@ -324,7 +324,7 @@ fn frame_contrast(image: &GrayImage, x: u32, y: u32, width: u32, height: u32) ->
 }
 
 /// Decodes an image, with limits on its size.
-fn open(path: &Path) -> Result<DynamicImage> {
+pub(crate) fn open(path: &Path) -> Result<DynamicImage> {
     let invalid = |reason: String| Error::Invalid {
         url: path.display().to_string(),
         reason,

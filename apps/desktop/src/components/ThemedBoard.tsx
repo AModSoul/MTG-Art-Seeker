@@ -17,6 +17,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { useState } from "react";
 import {
   LuArrowLeft,
+  LuCheck,
   LuCopy,
   LuEllipsis,
   LuExternalLink,
@@ -25,6 +26,7 @@ import {
   LuImageOff,
   LuSearch,
   LuSend,
+  LuSquare,
 } from "react-icons/lu";
 
 import { api } from "@/api";
@@ -33,16 +35,23 @@ import type { BoardRow } from "@/bindings/BoardRow";
 import type { PickedArt } from "@/bindings/PickedArt";
 import type { PrintQuality } from "@/bindings/PrintQuality";
 import type { ThemedSite } from "@/bindings/ThemedSite";
+import { FoundPictures } from "@/components/FoundPictures";
+import { ThemedOptions } from "@/components/ThemedOptions";
 import { showError } from "@/notify";
 import { useCardAnvil } from "@/store";
 import {
   closeBoard,
   copyCredits,
+  correctCard,
   creditRow,
   editRow,
   findThemedArt,
   openBoardPage,
+  searchDeck,
+  searchRow,
   sendBoard,
+  stopSearch,
+  useThemed,
 } from "@/themedStore";
 import { findOption, type Option } from "@/utils/options";
 import { EmptyState } from "@mtg-art/ui/empty-state";
@@ -85,9 +94,11 @@ export function ThemedBoard({ board }: { board: Board }) {
     { value: "find", label: `To find ${wanting}` },
     { value: "picked", label: `Picked ${picked}` },
   ];
-  // Kept with its place on the board, which is how a row is named to the Rust side.
+  // Kept with its place on the board, which is how a row is named to the Rust side. The other
+  // faces of a card that was corrected are at the end.
   const rows = board.rows
     .map((row, at) => ({ row, at }))
+    .toSorted((a, b) => a.row.card - b.row.card)
     .filter(
       ({ row }) => filter === "all" || (filter === "find" ? isWanting(row) : artOf(row) !== null),
     );
@@ -109,6 +120,7 @@ export function ThemedBoard({ board }: { board: Board }) {
           {board.title || "Untitled deck"}
         </Heading>
         {board.theme.name && <Text color="fg.muted">{board.theme.name}</Text>}
+        <ThemedOptions board={board} />
         <Spacer />
         <SegmentedControl
           size="sm"
@@ -120,6 +132,7 @@ export function ThemedBoard({ board }: { board: Board }) {
             if (chosen) setFilter(chosen);
           }}
         />
+        <DeckSearch board={board} />
         <Button
           size="sm"
           variant="outline"
@@ -155,6 +168,31 @@ export function ThemedBoard({ board }: { board: Board }) {
   );
 }
 
+/** Looks for every card's art at once, or says how that's going. */
+function DeckSearch({ board }: { board: Board }) {
+  const search = useThemed((state) => (state.search?.board === board.id ? state.search : null));
+  if (search) {
+    return (
+      <HStack gap="2">
+        <Text as="output" fontSize="sm" color="fg.muted" fontVariantNumeric="tabular-nums">
+          {search.total === null ? "Searching…" : `Searched ${search.done} of ${search.total}`}
+        </Text>
+        <Button size="sm" variant="outline" onClick={() => void stopSearch()}>
+          <LuSquare /> Stop
+        </Button>
+      </HStack>
+    );
+  }
+  const canSearch = board.rows.some((row) => row.face && isWanting(row) && row.wishes.length > 0);
+  return (
+    <Tooltip content="Looks for each card that needs art, and shows small pictures to choose from.">
+      <Button size="sm" variant="outline" disabled={!canSearch} onClick={() => void searchDeck()}>
+        <LuSearch /> Search for all
+      </Button>
+    </Tooltip>
+  );
+}
+
 /** One card: what it's reskinned as, its picked art, and where to look for more. */
 function ThemedRow({ row, at }: { row: BoardRow; at: number }) {
   const card = row.face?.name ?? row.name;
@@ -163,7 +201,7 @@ function ThemedRow({ row, at }: { row: BoardRow; at: number }) {
   return (
     <Flex as="li" gap="4" px="5" py="3" borderBottomWidth="1px" align="start">
       <Art art={art} name={name} />
-      <Stack gap="1" w="72" flexShrink="0" minW="0">
+      <Stack gap="1" w={{ base: "44", xl: "72" }} flexShrink="0" minW="0">
         <Text fontWeight="medium">{name}</Text>
         <Text fontSize="sm" color="fg.muted">
           {row.nickname ? card : null}
@@ -180,9 +218,7 @@ function ThemedRow({ row, at }: { row: BoardRow; at: number }) {
       </Stack>
       <Stack gap="2" flex="1" minW="0">
         {row.face === null ? (
-          <Text fontSize="sm" color="fg.warning">
-            No card has this name. Correct it in your list, and start the deck again.
-          </Text>
+          <CorrectCard at={at} name={row.name} />
         ) : row.idea === "keepOriginal" ? (
           <Text fontSize="sm" color="fg.muted">
             Keeps Magic's own art.
@@ -191,6 +227,9 @@ function ThemedRow({ row, at }: { row: BoardRow; at: number }) {
           <Search row={row} at={at} name={name} />
         )}
         {art && <Picked key={art.version} pick={art} at={at} name={name} />}
+        {row.face && row.idea !== "keepOriginal" && (
+          <FoundPictures at={at} name={name} hasArt={art !== null} />
+        )}
         {row.notes && (
           <Text fontSize="sm" color="fg.muted" lineClamp={3} whiteSpace="pre-line">
             {row.notes}
@@ -224,9 +263,61 @@ function Art({ art, name }: { art: PickedArt | null; name: string }) {
   );
 }
 
+/** For a name no card has: the right one, to type in. */
+function CorrectCard({ at, name }: { at: number; name: string }) {
+  const [right, setRight] = useState(name);
+  const [saving, setSaving] = useState(false);
+  const canSave = right.trim() !== "" && right.trim() !== name;
+
+  async function save() {
+    if (!canSave) return;
+    setSaving(true);
+    await correctCard(at, right);
+    setSaving(false);
+  }
+
+  return (
+    <Stack gap="1">
+      <Text fontSize="sm" color="fg.warning">
+        No card has this name. What should it be?
+      </Text>
+      <HStack gap="2">
+        <Input
+          size="sm"
+          maxW="md"
+          value={right}
+          aria-label={`The right name for ${name}`}
+          onChange={(event) => setRight(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") void save();
+          }}
+        />
+        <Button
+          size="sm"
+          variant="subtle"
+          disabled={!canSave}
+          loading={saving}
+          onClick={() => void save()}
+        >
+          <LuCheck /> Correct it
+        </Button>
+      </HStack>
+    </Stack>
+  );
+}
+
 /** What to look for, starting from the row's first wish, and where. */
 function Search({ row, at, name }: { row: BoardRow; at: number; name: string }) {
   const [wish, setWish] = useState(row.wishes[0]?.name ?? "");
+  const [searching, setSearching] = useState(false);
+
+  async function search() {
+    if (!wish.trim() || searching) return;
+    setSearching(true);
+    await searchRow(at, wish);
+    setSearching(false);
+  }
+
   const names = new Set(row.wishes.flatMap((other) => [other.name, ...other.aliases]));
   const others = [...names].filter((other) => other !== wish);
   return (
@@ -239,7 +330,20 @@ function Search({ row, at, name }: { row: BoardRow; at: number; name: string }) 
           aria-label={`What to look for, for ${name}`}
           placeholder="What should the art show?"
           onChange={(event) => setWish(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") void search();
+          }}
         />
+        <Button
+          size="sm"
+          variant={row.pick ? "outline" : "subtle"}
+          disabled={!wish.trim()}
+          loading={searching}
+          aria-label={`Search for ${name}`}
+          onClick={() => void search()}
+        >
+          <LuSearch /> Search
+        </Button>
         {/* Only mounted while open: a deck has a hundred of these. */}
         <MenuRoot
           lazyMount
@@ -252,11 +356,11 @@ function Search({ row, at, name }: { row: BoardRow; at: number; name: string }) 
           <MenuTrigger asChild>
             <Button
               size="sm"
-              variant={row.pick ? "outline" : "subtle"}
+              variant="ghost"
               disabled={!wish.trim()}
-              aria-label={`Find art for ${name}`}
+              aria-label={`Look on a site for ${name}`}
             >
-              <LuSearch /> Find art
+              <LuExternalLink /> Look on a site
             </Button>
           </MenuTrigger>
           <MenuContent>

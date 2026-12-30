@@ -3,7 +3,14 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { expect, mocked, screen, userEvent, waitFor, within } from "storybook/test";
 
 import { defaultSettings } from "@/__fixtures__/settings";
-import { hyrule, pickedRow, summaries, wantedRow } from "@/__fixtures__/themed";
+import {
+  foundArt,
+  hyrule,
+  pickedRow,
+  summaries,
+  unknownRow,
+  wantedRow,
+} from "@/__fixtures__/themed";
 import { api } from "@/api";
 import { useThemed } from "@/themedStore";
 
@@ -59,7 +66,7 @@ export const StartsFromAFile: Story = {
       "Card Name,Nickname",
       "",
       "Hyrule",
-      { name: "The Legend of Zelda", search: "zelda" },
+      { name: "The Legend of Zelda", search: "zelda", leaveOut: "", wikis: "" },
       defaultSettings,
     );
     await expect(await canvas.findByRole("heading", { name: "Hyrule" })).toBeVisible();
@@ -102,7 +109,162 @@ export const Deck: Story = {
   },
 };
 
-/** Looking for a row's art: another of its names, on a site; then the art the user saved
+/** Searching for every card's art: pictures come in for one at a time, and a site that couldn't
+ * be searched is named at the end. */
+export const SearchesForAll: Story = {
+  beforeEach: () => {
+    useThemed.setState({ board: { ...hyrule, rows: [wantedRow, pickedRow, wantedRow] } });
+    mocked(api.searchBoardArt).mockImplementation(async (_board, _settings, onEvent) => {
+      setTimeout(() => {
+        onEvent({ event: "found", row: 0, art: foundArt });
+        // The user has looked for it by hand meanwhile.
+        onEvent({ event: "skipped", row: 2 });
+      }, 50);
+      mocked(api.stopBoardSearch).mockImplementation(async () =>
+        onEvent({
+          event: "finished",
+          trouble: [{ site: "DeviantArt", message: "it refused (HTTP 403)" }],
+        }),
+      );
+      return [0, 2, 3];
+    });
+  },
+  play: async ({ canvas }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "Search for all" }));
+    await expect(await canvas.findByText("Searched 2 of 3")).toBeVisible();
+    await expect(canvas.getByText("Official")).toBeVisible();
+    await expect(canvas.getAllByRole("button", { name: /^Use this for/ })).toHaveLength(3);
+    await userEvent.click(canvas.getByRole("button", { name: "Stop" }));
+    await expect(await canvas.findByRole("button", { name: "Search for all" })).toBeVisible();
+    const message = await screen.findByText("DeviantArt: it refused (HTTP 403).");
+    await waitFor(() => expect(message).toBeVisible());
+    // What it had found stays.
+    await expect(canvas.getAllByRole("button", { name: /^Use this for/ })).toHaveLength(3);
+  },
+};
+
+/** Searching for one card in the user's words, and saving one of the pictures: the rest are
+ * then put away, but still there. */
+export const PicksAFoundPicture: Story = {
+  beforeEach: () => {
+    useThemed.setState({ board: { ...hyrule, rows: [wantedRow] } });
+    mocked(api.searchRowArt).mockResolvedValue({ art: foundArt, trouble: [] });
+    mocked(api.pickFoundArt).mockResolvedValue({ ...wantedRow, pick: pickedRow.pick });
+  },
+  play: async ({ canvas }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "Golden Power" }));
+    await userEvent.click(canvas.getByRole("button", { name: "Search for The Triforce" }));
+    await expect(api.searchRowArt).toHaveBeenCalledWith(
+      hyrule.id,
+      0,
+      "Golden Power",
+      defaultSettings,
+    );
+    const page = "Open the page of this one: 600 × 420, by Mary-Major, from DeviantArt";
+    await userEvent.click(await canvas.findByRole("button", { name: page }));
+    await expect(api.openFoundArt).toHaveBeenCalledWith(
+      hyrule.id,
+      0,
+      3,
+      defaultSettings,
+      expect.any(Function),
+    );
+    await userEvent.click(
+      canvas.getByRole("button", {
+        name: "Use this for The Triforce: 2894 × 4093, by jane doe, from Danbooru",
+      }),
+    );
+    await expect(api.pickFoundArt).toHaveBeenCalledWith(hyrule.id, 0, 2, defaultSettings);
+    await expect(await canvas.findByAltText("The art picked for The Triforce")).toBeVisible();
+    await expect(canvas.queryByRole("button", { name: /^Use this for/ })).toBeNull();
+    await userEvent.click(canvas.getByRole("button", { name: "Other pictures for The Triforce" }));
+    await expect(canvas.getAllByRole("button", { name: /^Use this for/ })).toHaveLength(3);
+  },
+};
+
+/** A search that finds nothing says what to do next. */
+export const FindsNothing: Story = {
+  beforeEach: () => {
+    useThemed.setState({ board: { ...hyrule, rows: [wantedRow] } });
+  },
+  play: async ({ canvas }) => {
+    await userEvent.type(canvas.getByLabelText(/^What to look for/), "{Enter}");
+    await expect(await canvas.findByText(/^Nothing found\./)).toBeVisible();
+  },
+};
+
+/** How the deck is searched for: words to leave out, and where its official art is. */
+export const ChangesTheSearch: Story = {
+  beforeEach: () => {
+    useThemed.setState({ board: hyrule });
+    mocked(api.editBoard).mockImplementation(async (_id, { title = "", theme = hyrule.theme }) => ({
+      ...hyrule,
+      title,
+      theme,
+    }));
+  },
+  play: async ({ canvas }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "Search options" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await userEvent.type(dialog.getByLabelText("Deck's name"), " again");
+    await userEvent.type(dialog.getByLabelText("Leave out"), "chibi");
+    await userEvent.type(dialog.getByLabelText("Wikis"), "zeldawiki.wiki");
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await expect(api.editBoard).toHaveBeenCalledWith(hyrule.id, {
+      title: "Hyrule again",
+      theme: { ...hyrule.theme, leaveOut: "chibi", wikis: "zeldawiki.wiki" },
+    });
+    await expect(await canvas.findByRole("heading", { name: "Hyrule again" })).toBeVisible();
+  },
+};
+
+/** When the change can't be saved, what was typed is still there. */
+export const KeepsWhatCouldntBeSaved: Story = {
+  beforeEach: () => {
+    useThemed.setState({ board: hyrule });
+    mocked(api.editBoard).mockRejectedValue("The disk is full.");
+  },
+  play: async ({ canvas }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "Search options" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await userEvent.type(dialog.getByLabelText("Leave out"), "chibi");
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await expect(await screen.findByText("Couldn't save the change")).toBeInTheDocument();
+    await expect(dialog.getByLabelText("Leave out")).toHaveValue("chibi");
+    await waitFor(() => expect(dialog.getByRole("button", { name: "Save" })).toBeEnabled());
+  },
+};
+
+/** Correcting a name no card has. Its card has another face, whose row comes at the end, and is
+ * shown beside it. */
+export const CorrectsACard: Story = {
+  beforeEach: () => {
+    useThemed.setState({ board: { ...hyrule, rows: [unknownRow, { ...pickedRow, card: 5 }] } });
+    const corrected = { ...unknownRow, name: "Sol Ring", face: wantedRow.face };
+    mocked(api.correctBoardCard).mockResolvedValue({
+      ...hyrule,
+      rows: [corrected, { ...pickedRow, card: 5 }, { ...corrected, nickname: "Its back" }],
+    });
+  },
+  play: async ({ canvas }) => {
+    const correct = canvas.getByRole("button", { name: "Correct it" });
+    await expect(correct).toBeDisabled();
+    const right = canvas.getByLabelText("The right name for Sol Rign");
+    await userEvent.clear(right);
+    await userEvent.type(right, "Sol Ring");
+    await userEvent.click(correct);
+    await expect(api.correctBoardCard).toHaveBeenCalledWith(
+      hyrule.id,
+      0,
+      "Sol Ring",
+      defaultSettings,
+    );
+    await waitFor(() => expect(canvas.getAllByRole("listitem")).toHaveLength(3));
+    await expect(within(canvas.getAllByRole("listitem")[1]!).getByText("Its back")).toBeVisible();
+  },
+};
+
+/** Looking for a row's art on a site: another of its names; then the art the user saved
  * there arrives. */
 export const FindsArt: Story = {
   beforeEach: () => {
@@ -116,7 +278,7 @@ export const FindsArt: Story = {
   },
   play: async ({ canvas }) => {
     await userEvent.click(canvas.getByRole("button", { name: "Golden Power" }));
-    await userEvent.click(canvas.getByRole("button", { name: "Find art for The Triforce" }));
+    await userEvent.click(canvas.getByRole("button", { name: "Look on a site for The Triforce" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "ArtStation" }));
     await expect(api.findThemedArt).toHaveBeenCalledWith(
       hyrule.id,
@@ -144,9 +306,11 @@ export const RemembersNewWords: Story = {
   play: async ({ canvas }) => {
     const words = canvas.getByLabelText("What to look for, for The Triforce");
     await userEvent.clear(words);
-    await expect(canvas.getByRole("button", { name: "Find art for The Triforce" })).toBeDisabled();
+    const look = () => canvas.getByRole("button", { name: "Look on a site for The Triforce" });
+    await expect(look()).toBeDisabled();
+    await expect(canvas.getByRole("button", { name: "Search for The Triforce" })).toBeDisabled();
     await userEvent.type(words, "Triforce relief");
-    await userEvent.click(canvas.getByRole("button", { name: "Find art for The Triforce" }));
+    await userEvent.click(look());
     await userEvent.click(await screen.findByRole("menuitem", { name: "Google Images" }));
     await waitFor(() => expect(api.findThemedArt).toHaveBeenCalled());
     await expect(api.editBoardRow).toHaveBeenCalledWith(hyrule.id, 0, {
@@ -185,7 +349,7 @@ export const ReplacesArt: Story = {
   play: async ({ canvas }) => {
     const shown = () => canvas.getByAltText("The art picked for Hyrule Castle").getAttribute("src");
     const before = shown();
-    await userEvent.click(canvas.getByRole("button", { name: "Find art for Hyrule Castle" }));
+    await userEvent.click(canvas.getByRole("button", { name: "Look on a site for Hyrule Castle" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Google Images" }));
     await waitFor(() => expect(shown()).not.toBe(before));
     await expect(canvas.getByLabelText("Who made the art for Hyrule Castle")).toHaveValue("");

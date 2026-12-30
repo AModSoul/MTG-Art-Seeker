@@ -82,6 +82,14 @@ const preview: Preview = {
     mocked(api.boardCredits).mockResolvedValue("");
     mocked(api.sendBoardToCardAnvil).mockResolvedValue({ outcome: "delivered", images: 1 });
     mocked(api.findThemedArt).mockResolvedValue();
+    mocked(api.editBoard).mockRejectedValue(new Error("No decks in Storybook"));
+    mocked(api.correctBoardCard).mockRejectedValue(new Error("No decks in Storybook"));
+    mocked(api.searchBoardArt).mockResolvedValue([]);
+    mocked(api.stopBoardSearch).mockResolvedValue();
+    mocked(api.searchRowArt).mockResolvedValue({ art: [], trouble: [] });
+    mocked(api.pickFoundArt).mockRejectedValue(new Error("No decks in Storybook"));
+    mocked(api.openFoundArt).mockResolvedValue();
+    mocked(api.openBraveKeys).mockResolvedValue();
     // Saved art lives on disk, which Storybook can't read; show a local stand-in.
     mocked(convertFileSrc).mockReturnValue(PLACEHOLDER_ART);
     mocked(open).mockResolvedValue(null);

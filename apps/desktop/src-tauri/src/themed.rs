@@ -6,12 +6,19 @@
 //! changed. The user may be typing in the main window while an image they
 //! saved in the finder window lands.
 
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::Mutex,
+};
+
 use mtg_art_core::{
     card_anvil::CardAnvilSend,
     manual::{self, PageCandidate, PageImage},
     settings::{ScryfallImage, Settings},
     themed::{
-        board::{self, default_boards_dir, Board, BoardRow, BoardSummary, Boards, RowEdit},
+        board::{self, default_boards_dir, Board, BoardEdit, BoardRow, BoardSummary, Boards, RowEdit},
+        find::{self, Candidate, Finder, FoundArt, RowArt, SearchEvent},
         save::{credit, discard, save_pick, PickedArt},
         search::{search_url, ThemedSite},
         wishlist::{self, Theme},
@@ -20,6 +27,7 @@ use mtg_art_core::{
 };
 use tauri::{ipc::Channel, AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
+use tokio_util::sync::CancellationToken;
 
 use crate::{attention, finder, lock, send_files, AppState, Choices, CommandResult, Looking};
 
@@ -27,6 +35,21 @@ use crate::{attention, finder, lock, send_files, AppState, Choices, CommandResul
 pub struct Themed {
     boards: Boards,
     changing: tokio::sync::Mutex<()>,
+    /// The pictures found for each board's rows, by the board's id and the row's
+    /// place in it. Only for as long as the app runs.
+    found: Mutex<HashMap<String, HashMap<u32, Vec<Candidate>>>>,
+    /// The search for a whole board's art, when there's been one.
+    searching: Mutex<DeckSearch>,
+}
+
+/// The last search for a whole board's art.
+#[derive(Default)]
+struct DeckSearch {
+    board: String,
+    cancel: CancellationToken,
+    /// The rows the user has looked for by hand since it began, whose pictures it
+    /// leaves alone.
+    by_hand: HashSet<u32>,
 }
 
 impl Themed {
@@ -35,7 +58,52 @@ impl Themed {
         Some(Self {
             boards: Boards::new(dir),
             changing: tokio::sync::Mutex::new(()),
+            found: Mutex::default(),
+            searching: Mutex::default(),
         })
+    }
+
+    /// Keeps what was found for a row, in place of what was before, and says how
+    /// the board shows it.
+    fn keep_found(&self, at: RowAt, art: Vec<Candidate>) -> Vec<FoundArt> {
+        let shown = art.iter().map(FoundArt::from).collect();
+        lock(&self.found).entry(at.board).or_default().insert(at.row, art);
+        shown
+    }
+
+    /// Notes that the user is looking for the row `at` by hand.
+    fn look_by_hand(&self, at: &RowAt) {
+        let mut searching = lock(&self.searching);
+        if searching.board == at.board {
+            searching.by_hand.insert(at.row);
+        }
+    }
+
+    /// Whether the user has looked for the row `at` by hand since the search for
+    /// its board began.
+    fn is_by_hand(&self, at: &RowAt) -> bool {
+        let searching = lock(&self.searching);
+        searching.board == at.board && searching.by_hand.contains(&at.row)
+    }
+
+    /// The row `at` as it now is, if the search for its board should look for it.
+    fn wanting(&self, at: &RowAt) -> Option<BoardRow> {
+        if self.is_by_hand(at) {
+            return None;
+        }
+        let mut board = self.load(&at.board).ok()?;
+        let row = row_mut(&mut board, at).ok()?;
+        row.is_wanting().then(|| row.clone())
+    }
+
+    /// The picture named `id` that was found for a row.
+    fn found(&self, at: &RowAt, id: u32) -> CommandResult<Candidate> {
+        lock(&self.found)
+            .get(&at.board)
+            .and_then(|rows| rows.get(&at.row))
+            .and_then(|art| art.iter().find(|art| art.id == id))
+            .cloned()
+            .ok_or_else(|| "That picture isn't kept any more. Search again.".to_owned())
     }
 
     /// Changes the row `at` of board `id`, and answers with it as it then is.
@@ -117,34 +185,55 @@ pub async fn on_saved(app: &AppHandle, search: &ThemedSearch, saved: &finder::Sa
             page: false,
         },
     );
-    let event = match save(app, search, saved).await {
-        Ok(event) => event,
+    let picture = Picture {
+        file: &saved.path,
+        url: saved.image_url.as_str(),
+        page: saved.page.as_ref().map(tauri::Url::as_str),
+        artist: None,
+    };
+    let event = match save(app, &search.at, &search.settings, picture).await {
+        Ok(row) => ThemedEvent::Saved {
+            board: search.at.board.clone(),
+            row: search.at.row,
+            saved: Box::new(row),
+        },
         Err(message) => ThemedEvent::Failed { message },
     };
     let _ = std::fs::remove_file(&saved.path);
     report(app, search, event);
 }
 
-async fn save(app: &AppHandle, search: &ThemedSearch, saved: &finder::Saved) -> CommandResult<ThemedEvent> {
+/// A picture that was downloaded for a row.
+struct Picture<'a> {
+    file: &'a Path,
+    url: &'a str,
+    page: Option<&'a str>,
+    /// Who made it, where something other than its page says.
+    artist: Option<&'a str>,
+}
+
+/// Makes `picture` a row's art, and answers with the row as it then is.
+async fn save(app: &AppHandle, at: &RowAt, settings: &Settings, picture: Picture<'_>) -> CommandResult<BoardRow> {
     let themed = &app.state::<AppState>().themed;
     let _changing = themed.changing.lock().await;
-    let mut board = themed.load(&search.at.board)?;
-    let row = row_mut(&mut board, &search.at)?.clone();
+    let mut board = themed.load(&at.board)?;
+    let row = row_mut(&mut board, at)?.clone();
     let pick = save_pick(
-        &search.settings,
+        settings,
         &board,
         &row,
-        &saved.path,
-        saved.image_url.as_str(),
-        saved.page.as_ref().map(tauri::Url::as_str),
+        picture.file,
+        picture.url,
+        picture.page,
+        picture.artist,
     )
     .await
     .map_err(|e| e.to_string())?;
     show(app, &pick);
     let old = row.pick;
-    let row = row_mut(&mut board, &search.at)?;
+    let row = row_mut(&mut board, at)?;
     row.choose(pick.clone());
-    let saved = Box::new(row.clone());
+    let row = row.clone();
     let changed = themed.save(&board);
     // The board on disk names one of the two files, and the other goes.
     if changed.is_err() {
@@ -153,11 +242,7 @@ async fn save(app: &AppHandle, search: &ThemedSearch, saved: &finder::Saved) -> 
         discard(old, Some(&pick)).await;
     }
     changed?;
-    Ok(ThemedEvent::Saved {
-        board: board.id,
-        row: search.at.row,
-        saved,
-    })
+    Ok(row)
 }
 
 /// Lets the main window show a picked image, which may be in a folder the
@@ -237,7 +322,9 @@ pub async fn create_board(
         .unwrap_or_default()
         .to_owned();
     if !theme.search_words().is_empty() {
-        list.theme = theme;
+        // The rest isn't asked for here, and the list may have said it.
+        list.theme.name = theme.name;
+        list.theme.search = theme.search;
     }
     let cards = state.cards.current();
     let board = board::build(&state.http, cards.as_deref(), &settings, list)
@@ -260,7 +347,46 @@ pub fn open_board(app: AppHandle, state: State<AppState>, id: String) -> Command
 #[tauri::command]
 pub async fn delete_board(state: State<'_, AppState>, id: String) -> CommandResult<()> {
     let _changing = state.themed.changing.lock().await;
-    state.themed.boards.delete(&id).map_err(|e| e.to_string())
+    state.themed.boards.delete(&id).map_err(|e| e.to_string())?;
+    let searching = lock(&state.themed.searching);
+    if searching.board == id {
+        searching.cancel.cancel();
+    }
+    drop(searching);
+    lock(&state.themed.found).remove(&id);
+    Ok(())
+}
+
+/// Changes a board's title, or what its theme is and how it's searched for.
+#[tauri::command]
+pub async fn edit_board(state: State<'_, AppState>, id: String, edit: BoardEdit) -> CommandResult<Board> {
+    let _changing = state.themed.changing.lock().await;
+    let mut board = state.themed.load(&id)?;
+    board.apply(edit);
+    state.themed.save(&board)?;
+    Ok(board)
+}
+
+/// Gives a row whose name no card has the card `name` names. Answers with the
+/// board, which gets another row for each other face the card has.
+#[tauri::command]
+pub async fn correct_board_card(
+    state: State<'_, AppState>,
+    board: String,
+    row: u32,
+    name: String,
+    settings: Settings,
+) -> CommandResult<Board> {
+    let cards = state.cards.current();
+    let card = board::find_card(&state.http, cards.as_deref(), &settings, &name)
+        .await
+        .map_err(|e| format!("Couldn't look the card up: {e}"))?
+        .ok_or_else(|| format!("No card is called {}.", name.trim()))?;
+    let _changing = state.themed.changing.lock().await;
+    let mut board = state.themed.load(&board)?;
+    board.correct_card(row as usize, &card).map_err(|e| e.to_string())?;
+    state.themed.save(&board)?;
+    Ok(board)
 }
 
 /// Changes what a row is looking for.
@@ -325,21 +451,209 @@ pub async fn find_themed_art(
 ) -> CommandResult<()> {
     let at = RowAt { board, row };
     let mut board = state.themed.load(&at.board)?;
-    let row = row_mut(&mut board, &at)?;
-    let name = match row.nickname.as_str() {
-        "" => row.name.clone(),
-        nickname => nickname.to_owned(),
-    };
+    let name = name_of(row_mut(&mut board, &at)?);
     let url = search_url(site, &wish, &board.theme).ok_or("Say what to look for first.")?;
     let title = format!("Find art for {name} on {}", site.name());
-    *lock(&state.search) = Some(Looking::Themed(ThemedSearch {
-        at,
-        name,
-        settings,
-        events: on_event,
-    }));
-    finder::open(&app, url, &title, crate::on_saved, crate::on_page).map_err(|e| e.to_string())?;
+    look_in_window(
+        &app,
+        url,
+        &title,
+        ThemedSearch {
+            at,
+            name,
+            settings,
+            events: on_event,
+        },
+    )
+}
+
+/// What a row's art is for, as the user knows it.
+fn name_of(row: &BoardRow) -> String {
+    match row.nickname.as_str() {
+        "" => row.name.clone(),
+        nickname => nickname.to_owned(),
+    }
+}
+
+/// Opens the finder window on `url`, with what the user saves there going to
+/// `search`'s row.
+fn look_in_window(app: &AppHandle, url: tauri::Url, title: &str, search: ThemedSearch) -> CommandResult<()> {
+    *lock(&app.state::<AppState>().search) = Some(Looking::Themed(search));
+    finder::open(app, url, title, crate::on_saved, crate::on_page).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Looks for the art of every row of a board that still needs some, on the
+/// sites that let an app ask, and answers with which rows those are. What's
+/// found for each arrives on `on_event`, ending with `Finished`. A search
+/// already going stops.
+#[tauri::command]
+pub fn search_board_art(
+    app: AppHandle,
+    state: State<AppState>,
+    board: String,
+    settings: Settings,
+    on_event: Channel<SearchEvent>,
+) -> CommandResult<Vec<u32>> {
+    let board = state.themed.load(&board)?;
+    let rows: Vec<u32> = (0..)
+        .zip(&board.rows)
+        .filter(|(_, row)| row.is_wanting())
+        .map(|(at, _)| at)
+        .collect();
+    let wanting = rows.clone();
+    let cancel = CancellationToken::new();
+    let search = DeckSearch {
+        board: board.id.clone(),
+        cancel: cancel.clone(),
+        by_hand: HashSet::new(),
+    };
+    std::mem::replace(&mut *lock(&state.themed.searching), search)
+        .cancel
+        .cancel();
+    let dir = finder::found_art_dir(&app).map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let finder = Finder::new(&state.http, board.theme, settings.brave_key.as_deref(), &dir);
+        let at = |row| RowAt {
+            board: board.id.clone(),
+            row,
+        };
+        let found = |row, art: Option<Vec<Candidate>>| {
+            // What's stopped, or its board deleted, keeps nothing more.
+            if cancel.is_cancelled() {
+                return;
+            }
+            let art = art.filter(|_| !state.themed.is_by_hand(&at(row)));
+            let _ = on_event.send(match art {
+                Some(art) => SearchEvent::Found {
+                    row,
+                    art: state.themed.keep_found(at(row), art),
+                },
+                None => SearchEvent::Skipped { row },
+            });
+        };
+        finder
+            .find_all(rows, &cancel, &|row| state.themed.wanting(&at(row)), &found)
+            .await;
+        let _ = on_event.send(SearchEvent::Finished {
+            trouble: finder.trouble(),
+        });
+    });
+    Ok(wanting)
+}
+
+/// Stops the search for a whole board's art. What it has found stays.
+#[tauri::command]
+pub fn stop_board_search(state: State<AppState>) {
+    lock(&state.themed.searching).cancel.cancel();
+}
+
+/// Looks for one row's art: `wish`, on the sites that let an app ask.
+#[tauri::command]
+pub async fn search_row_art(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    board: String,
+    row: u32,
+    wish: String,
+    settings: Settings,
+) -> CommandResult<RowArt> {
+    let at = RowAt { board, row };
+    let mut board = state.themed.load(&at.board)?;
+    let row = row_mut(&mut board, &at)?.clone();
+    if wish.trim().is_empty() {
+        return Err("Say what to look for first.".into());
+    }
+    let dir = finder::found_art_dir(&app).map_err(|e| e.to_string())?;
+    let finder = Finder::new(&state.http, board.theme, settings.brave_key.as_deref(), &dir);
+    state.themed.look_by_hand(&at);
+    let art = finder.find(&row, Some(&wish)).await;
+    // Again, for a search of the board that began meanwhile.
+    state.themed.look_by_hand(&at);
+    Ok(RowArt {
+        art: state.themed.keep_found(at, art),
+        trouble: finder.trouble(),
+    })
+}
+
+/// Downloads the picture `id` that was found for a row, and makes it the row's
+/// art.
+#[tauri::command]
+pub async fn pick_found_art(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    board: String,
+    row: u32,
+    id: u32,
+    settings: Settings,
+) -> CommandResult<BoardRow> {
+    let at = RowAt { board, row };
+    let art = state.themed.found(&at, id)?;
+    let dir = finder::downloads_dir(&app).map_err(|e| e.to_string())?;
+    let file = find::download(&state.http, &art, &dir)
+        .await
+        .map_err(|e| e.to_string())?;
+    let picture = Picture {
+        file: &file,
+        url: &art.image,
+        page: art.page.as_deref(),
+        artist: Some(&art.artist),
+    };
+    let saved = save(&app, &at, &settings, picture).await;
+    let _ = std::fs::remove_file(&file);
+    saved
+}
+
+/// Opens the page of the picture `id` that was found for a row in the finder
+/// window, where the user can save a larger copy.
+///
+/// Async for the reason [`find_themed_art`] is.
+#[tauri::command]
+pub async fn open_found_art(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    board: String,
+    row: u32,
+    id: u32,
+    settings: Settings,
+    on_event: Channel<ThemedEvent>,
+) -> CommandResult<()> {
+    let at = RowAt { board, row };
+    let page = state
+        .themed
+        .found(&at, id)?
+        .page
+        .ok_or("There's no page for that picture.")?;
+    let url = tauri::Url::parse(&page)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .ok_or_else(|| format!("{page} isn't a web page."))?;
+    let mut board = state.themed.load(&at.board)?;
+    let name = name_of(row_mut(&mut board, &at)?);
+    let title = format!("Find art for {name}");
+    look_in_window(
+        &app,
+        url,
+        &title,
+        ThemedSearch {
+            at,
+            name,
+            settings,
+            events: on_event,
+        },
+    )
+}
+
+/// Where a key for Brave's search comes from.
+const BRAVE_KEYS: &str = "https://api-dashboard.search.brave.com/app/keys";
+
+/// Opens the page to get a key for Brave's search, in the system's browser.
+#[tauri::command]
+pub fn open_brave_keys(app: AppHandle) -> CommandResult<()> {
+    app.opener()
+        .open_url(BRAVE_KEYS, None::<&str>)
+        .map_err(|e| e.to_string())
 }
 
 /// Opens, in the system's browser, the page a row's art was saved from.

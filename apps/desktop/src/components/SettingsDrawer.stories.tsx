@@ -343,6 +343,27 @@ export const ChosenCardAnvilGone: Story = {
   },
 };
 
+/** The user's own key for a web search, which can be taken out again. */
+export const BraveKey: Story = {
+  play: async ({ canvas }) => {
+    await openDrawer(canvas);
+    const key = screen.getByLabelText("Brave Search key");
+    await userEvent.type(key, "abc");
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith({ ...defaultSettings, braveKey: "abc" }),
+    );
+    await userEvent.clear(key);
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith({
+        ...defaultSettings,
+        braveKey: undefined,
+      }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Get a key" }));
+    await expect(api.openBraveKeys).toHaveBeenCalled();
+  },
+};
+
 /** Each download can be sent to Card Anvil as it finishes. */
 export const ToggleAutoSend: Story = {
   play: async ({ canvas }) => {

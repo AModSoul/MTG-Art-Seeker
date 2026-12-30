@@ -21,6 +21,7 @@ use crate::{
     engine::{ArtSource, SavedFile},
     faces::plan_faces,
     http::Http,
+    list::parse_list,
     scryfall::{self, Identifier},
     settings::{default_settings_path, Printing, Settings, SourceMode},
     Error, Result,
@@ -86,6 +87,15 @@ pub struct RowEdit {
     pub wishes: Option<Vec<Wish>>,
 }
 
+/// What the user can change of a [`Board`] itself: whatever is given.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, TS)]
+#[serde(default, rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct BoardEdit {
+    pub title: Option<String>,
+    pub theme: Option<Theme>,
+}
+
 impl BoardRow {
     pub fn apply(&mut self, edit: RowEdit) {
         if let Some(nickname) = edit.nickname {
@@ -113,6 +123,12 @@ impl BoardRow {
     pub fn art(&self) -> Option<&PickedArt> {
         self.pick.as_ref().filter(|_| self.idea != Idea::KeepOriginal)
     }
+
+    /// Whether it still needs art that could be found: it has a card to be for,
+    /// and something to look for.
+    pub fn is_wanting(&self) -> bool {
+        self.face.is_some() && self.pick.is_none() && self.idea != Idea::KeepOriginal && !self.wishes.is_empty()
+    }
 }
 
 /// Starts a board from `list`, with each card's printing looked up: in the
@@ -134,6 +150,21 @@ pub async fn build(http: &Http, cards: Option<&CardDb>, settings: &Settings, lis
         theme: list.theme,
         rows,
     })
+}
+
+/// The printing that `line` names as a card list's line does, `Sol Ring` or
+/// `Sol Ring (CMM) 350`: what [`Board::correct_card`] is given. `None` if there's
+/// no such card.
+pub async fn find_card(http: &Http, cards: Option<&CardDb>, settings: &Settings, line: &str) -> Result<Option<Card>> {
+    let Some(card) = parse_list(line).cards.into_iter().next() else {
+        return Ok(None);
+    };
+    let wanted = WishCard {
+        set: card.set.map(|set| set.to_lowercase()),
+        collector_number: card.number,
+        ..WishCard::named(card.name)
+    };
+    Ok(look_up(http, cards, settings, &[wanted]).await?.pop().flatten())
 }
 
 /// The printing of each of `wanted`, in order.
@@ -256,11 +287,59 @@ fn rows_for(index: u32, card: WishCard, printing: Option<&Card>) -> Vec<BoardRow
 }
 
 impl Board {
+    pub fn apply(&mut self, edit: BoardEdit) {
+        if let Some(title) = edit.title {
+            title.trim().clone_into(&mut self.title);
+        }
+        if let Some(theme) = edit.theme {
+            self.theme = theme;
+        }
+    }
+
+    /// Makes `printing` the card of row `at`, whose name no card had. If the
+    /// card has other faces with pictures of their own, their rows go at the
+    /// end: a row is known by its place, so none may move.
+    pub fn correct_card(&mut self, at: usize, printing: &Card) -> Result<()> {
+        let row = self
+            .rows
+            .get(at)
+            .filter(|row| row.face.is_none())
+            .ok_or_else(|| Error::Other("That row has its card already".into()))?
+            .clone();
+        let card = WishCard {
+            name: printing.name.clone(),
+            set: None,
+            collector_number: None,
+            quantity: row.quantity,
+            nickname: row.nickname,
+            from: row.from,
+            idea: row.idea,
+            wishes: row.wishes,
+            notes: row.notes,
+            link: row.link,
+            artist: row.artist,
+        };
+        let mut rows = rows_for(row.card, card, Some(printing)).into_iter();
+        if let Some(first) = rows.next() {
+            self.rows[at] = first;
+        }
+        self.rows.extend(rows);
+        Ok(())
+    }
+
+    /// The rows with each card's together, in the list's order: a corrected
+    /// card's other faces are at the end.
+    fn by_card(&self) -> Vec<&BoardRow> {
+        let mut rows: Vec<&BoardRow> = self.rows.iter().collect();
+        rows.sort_by_key(|row| row.card);
+        rows
+    }
+
     /// The picked art as a run reports what it saved, a job for each card,
     /// for [`crate::card_anvil::manifest`].
     pub fn saved_files(&self) -> Vec<Vec<SavedFile>> {
         let mut jobs: Vec<(u32, Vec<SavedFile>)> = Vec::new();
-        for row in &self.rows {
+        for row in self.by_card() {
             let (Some(face), Some(pick)) = (&row.face, row.art()) else {
                 continue;
             };
@@ -292,7 +371,7 @@ impl Board {
     /// Who made each picked picture and where it's from, a line each.
     pub fn credits(&self) -> String {
         let mut credits = String::new();
-        for row in &self.rows {
+        for row in self.by_card() {
             let Some(pick) = row.art() else { continue };
             credits += row.face.as_ref().map_or(&row.name, |face| &face.name);
             if !row.nickname.is_empty() {

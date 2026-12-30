@@ -5,6 +5,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 
 import type { ArtSource } from "@/bindings/ArtSource";
 import type { Board } from "@/bindings/Board";
+import type { BoardEdit } from "@/bindings/BoardEdit";
 import type { BoardRow } from "@/bindings/BoardRow";
 import type { BoardSummary } from "@/bindings/BoardSummary";
 import type { CardAnvilSend } from "@/bindings/CardAnvilSend";
@@ -17,9 +18,11 @@ import type { ListFile } from "@/bindings/ListFile";
 import type { ParsedList } from "@/bindings/ParsedList";
 import type { PresetInfo } from "@/bindings/PresetInfo";
 import type { RunEvent } from "@/bindings/RunEvent";
+import type { RowArt } from "@/bindings/RowArt";
 import type { RowEdit } from "@/bindings/RowEdit";
 import type { RunInput } from "@/bindings/RunInput";
 import type { SavedFile } from "@/bindings/SavedFile";
+import type { SearchEvent } from "@/bindings/SearchEvent";
 import type { Site } from "@/bindings/Site";
 import type { Settings } from "@/bindings/Settings";
 import type { Theme } from "@/bindings/Theme";
@@ -108,6 +111,12 @@ export const api = {
   openBoard: (id: string) => invoke<Board>("open_board", { id }),
   /** Forgets a themed deck; its art stays. */
   deleteBoard: (id: string) => invoke<void>("delete_board", { id }),
+  /** Changes a deck's title, or its theme and how it's searched for. */
+  editBoard: (id: string, edit: BoardEdit) => invoke<Board>("edit_board", { id, edit }),
+  /** Gives a row whose name no card has the card called `name`. The deck gets another row for
+   * each other face it has. */
+  correctBoardCard: (board: string, row: number, name: string, settings: Settings) =>
+    invoke<Board>("correct_board_card", { board, row, name, settings }),
   editBoardRow: (board: string, row: number, edit: RowEdit) =>
     invoke<BoardRow>("edit_board_row", { board, row, edit }),
   /** Credits a row's art to `artist`, and renames its file to match. */
@@ -118,6 +127,34 @@ export const api = {
   boardCredits: (id: string) => invoke<string>("board_credits", { id }),
   sendBoardToCardAnvil: (id: string, settings: Settings) =>
     invoke<CardAnvilSend>("send_board_to_card_anvil", { id, settings }),
+
+  /** Looks for the art of every row that needs some, on the sites that let an app ask, and
+   * answers with those rows. What's found arrives on `onEvent`, ending with `finished`. */
+  searchBoardArt: (board: string, settings: Settings, onEvent: (event: SearchEvent) => void) => {
+    const channel = new Channel<SearchEvent>(onEvent);
+    return invoke<number[]>("search_board_art", { board, settings, onEvent: channel });
+  },
+  stopBoardSearch: () => invoke<void>("stop_board_search"),
+  /** Looks for `wish` to be the art of a row, on the same sites. */
+  searchRowArt: (board: string, row: number, wish: string, settings: Settings) =>
+    invoke<RowArt>("search_row_art", { board, row, wish, settings }),
+  /** Downloads the picture `id` that was found for a row, and makes it the row's art. */
+  pickFoundArt: (board: string, row: number, id: number, settings: Settings) =>
+    invoke<BoardRow>("pick_found_art", { board, row, id, settings }),
+  /** Opens the page of the picture `id` that was found for a row, in a window of its own, to
+   * save a larger copy from. */
+  openFoundArt: (
+    board: string,
+    row: number,
+    id: number,
+    settings: Settings,
+    onEvent: (event: ThemedEvent) => void,
+  ) => {
+    const channel = new Channel<ThemedEvent>(onEvent);
+    return invoke<void>("open_found_art", { board, row, id, settings, onEvent: channel });
+  },
+  /** Opens the page to get a key for Brave's search. */
+  openBraveKeys: () => invoke<void>("open_brave_keys"),
 
   /** Opens `site`, in a window of its own, searching for `wish` to be the art of a row. What
    * becomes of each image the user saves there arrives on `onEvent`. */

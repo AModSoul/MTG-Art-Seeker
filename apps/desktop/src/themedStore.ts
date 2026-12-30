@@ -2,13 +2,16 @@ import { create } from "zustand";
 
 import { api } from "@/api";
 import type { Board } from "@/bindings/Board";
+import type { BoardEdit } from "@/bindings/BoardEdit";
 import type { BoardRow } from "@/bindings/BoardRow";
 import type { BoardSummary } from "@/bindings/BoardSummary";
+import type { FoundArt } from "@/bindings/FoundArt";
 import type { RowEdit } from "@/bindings/RowEdit";
+import type { SiteTrouble } from "@/bindings/SiteTrouble";
 import type { Theme } from "@/bindings/Theme";
 import type { ThemedEvent } from "@/bindings/ThemedEvent";
 import type { ThemedSite } from "@/bindings/ThemedSite";
-import { showError, showInfo, showLoading, showSuccess } from "@/notify";
+import { showError, showInfo, showLoading, showSuccess, showWarning } from "@/notify";
 import { FOUND_TOAST, send, useRun, useSettings } from "@/store";
 import { toaster } from "@mtg-art/ui/toaster";
 
@@ -21,12 +24,27 @@ interface ThemedState {
   boards: BoardSummary[] | null;
   /** The one that's open. */
   board: Board | null;
+  /** The pictures found for each deck's rows since the app started, by the deck's id and the
+   * row's place in it. */
+  found: Record<string, Record<number, FoundArt[]>>;
+  /** The search for a whole deck's art, while it goes on. */
+  search: DeckSearching | null;
+}
+
+interface DeckSearching {
+  board: string;
+  /** How many rows it's looking for, and how many it has looked for. `total` is `null` until
+   * it says. */
+  total: number | null;
+  done: number;
 }
 
 export const useThemed = create<ThemedState>()(() => ({
   shown: false,
   boards: null,
   board: null,
+  found: {},
+  search: null,
 }));
 
 export function showThemed(shown: boolean) {
@@ -91,6 +109,36 @@ function replaceRow(board: string, at: number, row: BoardRow) {
   );
 }
 
+/** Changes the open deck itself. Whether it did. */
+export async function editBoard(edit: BoardEdit): Promise<boolean> {
+  const { board } = useThemed.getState();
+  if (!board) return false;
+  try {
+    replaceBoard(await api.editBoard(board.id, edit));
+    return true;
+  } catch (error) {
+    showError("Couldn't save the change", error);
+    return false;
+  }
+}
+
+/** Puts `board` in place of the open one, if it's still that. */
+function replaceBoard(board: Board) {
+  useThemed.setState((state) => (state.board?.id === board.id ? { board } : {}));
+}
+
+/** Gives row `at`, whose name no card has, the card called `name`. */
+export async function correctCard(at: number, name: string) {
+  const { board } = useThemed.getState();
+  const { settings } = useSettings.getState();
+  if (!board || !settings) return;
+  try {
+    replaceBoard(await api.correctBoardCard(board.id, at, name, settings));
+  } catch (error) {
+    showError("Couldn't correct the card", error);
+  }
+}
+
 export async function editRow(at: number, edit: RowEdit) {
   const { board } = useThemed.getState();
   if (!board) return;
@@ -119,18 +167,123 @@ async function saveCredit(at: number, artist: string) {
   }
 }
 
-/** Looks for `wish` on `site`, in the finder window, to be the art of row `at`. Words the row
- * hadn't been searched for before become its first wish, so they're there next time. */
+/** Makes `words` row `at`'s first wish if it hadn't been searched for by them before, so
+ * they're there next time. */
+async function rememberWish(row: BoardRow, at: number, words: string) {
+  const known = row.wishes.some(({ name, aliases }) => name === words || aliases.includes(words));
+  if (!known) {
+    await editRow(at, { wishes: [{ name: words, kind: null, aliases: [] }, ...row.wishes] });
+  }
+}
+
+/** Keeps the pictures found for row `at` of deck `board`. */
+function keepFound(board: string, at: number, art: FoundArt[]) {
+  useThemed.setState(({ found }) => ({
+    found: { ...found, [board]: { ...found[board], [at]: art } },
+  }));
+}
+
+function showTrouble(trouble: SiteTrouble[]) {
+  if (trouble.length === 0) return;
+  showWarning("Some sites couldn't be searched", {
+    description: trouble.map(({ site, message }) => `${site}: ${message}.`).join(" "),
+  });
+}
+
+/** Looks for the art of every row of the open deck that needs some. */
+export async function searchDeck() {
+  const { board } = useThemed.getState();
+  const { settings } = useSettings.getState();
+  if (!board || !settings) return;
+  const search: DeckSearching = { board: board.id, total: null, done: 0 };
+  // Another search takes this one's place, and then what's left of this isn't shown.
+  let current = search;
+  const isCurrent = () => useThemed.getState().search === current;
+  const show = (change: Partial<DeckSearching>) => {
+    if (!isCurrent()) return;
+    current = { ...current, ...change };
+    useThemed.setState({ search: current });
+  };
+  useThemed.setState({ search });
+  try {
+    const rows = await api.searchBoardArt(board.id, settings, (event) => {
+      if (event.event === "found") {
+        keepFound(board.id, event.row, event.art);
+        show({ done: current.done + 1 });
+      } else if (event.event === "skipped") {
+        show({ done: current.done + 1 });
+      } else if (isCurrent()) {
+        useThemed.setState({ search: null });
+        showTrouble(event.trouble);
+      }
+    });
+    show({ total: rows.length });
+  } catch (error) {
+    if (isCurrent()) useThemed.setState({ search: null });
+    showError("Couldn't search for the art", error);
+  }
+}
+
+export async function stopSearch() {
+  try {
+    await api.stopBoardSearch();
+  } catch (error) {
+    showError("Couldn't stop the search", error);
+  }
+}
+
+/** Looks for `wish` on every site that lets an app ask, to be the art of row `at`. */
+export async function searchRow(at: number, wish: string) {
+  const { board } = useThemed.getState();
+  const { settings } = useSettings.getState();
+  const row = board?.rows[at];
+  const words = wish.trim();
+  if (!board || !row || !settings || !words) return;
+  await rememberWish(row, at, words);
+  try {
+    const { art, trouble } = await api.searchRowArt(board.id, at, words, settings);
+    keepFound(board.id, at, art);
+    showTrouble(trouble);
+  } catch (error) {
+    showError("Couldn't search for the art", error);
+  }
+}
+
+/** Saves the picture `id` that was found for row `at` as its art. Whether it did. */
+export async function pickFound(at: number, id: number): Promise<boolean> {
+  const { board } = useThemed.getState();
+  const { settings } = useSettings.getState();
+  if (!board || !settings) return false;
+  try {
+    replaceRow(board.id, at, await api.pickFoundArt(board.id, at, id, settings));
+    return true;
+  } catch (error) {
+    showError("Couldn't save the picture", error);
+    return false;
+  }
+}
+
+/** Opens the page of the picture `id` that was found for row `at`, to see it in full, or save a
+ * larger copy. */
+export async function openFound(at: number, id: number) {
+  const { board } = useThemed.getState();
+  const { settings } = useSettings.getState();
+  if (!board || !settings) return;
+  try {
+    await api.openFoundArt(board.id, at, id, settings, onThemedArt);
+  } catch (error) {
+    showError("Couldn't open the page", error);
+  }
+}
+
+/** Looks for `wish` on `site`, in the finder window, to be the art of row `at`. */
 export async function findThemedArt(at: number, wish: string, site: ThemedSite) {
   const { board } = useThemed.getState();
   const { settings } = useSettings.getState();
   const row = board?.rows[at];
   const words = wish.trim();
   if (!board || !row || !settings || !words) return;
-  const known = row.wishes.some(({ name, aliases }) => name === words || aliases.includes(words));
-  if (!known) {
-    await editRow(at, { wishes: [{ name: words, kind: null, aliases: [] }, ...row.wishes] });
-  }
+  await rememberWish(row, at, words);
   try {
     await api.findThemedArt(board.id, at, words, site, settings, onThemedArt);
   } catch (error) {

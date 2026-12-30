@@ -153,6 +153,12 @@ pub fn page_images_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
     Ok(downloads_dir(app)?.join("page"))
 }
 
+/// Where the pictures the app found for a themed deck are kept while it runs,
+/// for the main window to show them.
+pub fn found_art_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
+    Ok(downloads_dir(app)?.join("found"))
+}
+
 /// Deletes downloads an earlier session left behind.
 pub fn clear_downloads(app: &AppHandle) {
     if let Ok(dir) = downloads_dir(app) {

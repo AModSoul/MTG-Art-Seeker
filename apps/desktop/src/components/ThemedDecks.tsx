@@ -95,7 +95,7 @@ function NewDeck() {
   async function start() {
     setStarting(true);
     // Once it has, the deck is shown in this form's place.
-    const named = { name: theme.trim(), search: search.trim() };
+    const named = { name: theme.trim(), search: search.trim(), leaveOut: "", wikis: "" };
     if (!(await createBoard(text, title, fileName, named))) setStarting(false);
   }
 

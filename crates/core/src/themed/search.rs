@@ -1,7 +1,8 @@
 //! Where to look for art of something, rather than for a card's own art.
 //!
 //! These are the addresses the finder window opens, for the user to look
-//! through. The app makes no request to them itself.
+//! through. The app makes no request to them itself: what it searches for the
+//! user is in [`super::find`].
 
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -61,6 +62,7 @@ pub fn search_url(site: ThemedSite, wish: &str, theme: &Theme) -> Option<Url> {
         return None;
     }
     let words = with_theme(wish, theme.search_words());
+    let without: String = theme.left_out().map(|word| format!(" -{}", quoted(word))).collect();
     let with = |url: &str, query: &[(&str, &str)]| {
         let mut url = Url::parse(url).expect("a valid URL");
         url.query_pairs_mut().extend_pairs(query);
@@ -68,10 +70,13 @@ pub fn search_url(site: ThemedSite, wish: &str, theme: &Theme) -> Option<Url> {
     };
     const GOOGLE: &str = "https://www.google.com/search";
     Some(match site {
-        ThemedSite::GoogleImages => with(GOOGLE, &[("udm", "2"), ("q", &format!("{words} art"))]),
+        ThemedSite::GoogleImages => with(GOOGLE, &[("udm", "2"), ("q", &format!("{words} art{without}"))]),
         ThemedSite::GoogleImagesBefore => with(
             GOOGLE,
-            &[("udm", "2"), ("q", &format!("{words} art before:{BEFORE_GENERATED}"))],
+            &[
+                ("udm", "2"),
+                ("q", &format!("{words} art before:{BEFORE_GENERATED}{without}")),
+            ],
         ),
         ThemedSite::Artstation => with(
             "https://www.artstation.com/search",
@@ -100,7 +105,7 @@ pub fn search_url(site: ThemedSite, wish: &str, theme: &Theme) -> Option<Url> {
         ThemedSite::Wallhaven => with(
             "https://wallhaven.cc/search",
             &[
-                ("q", &words),
+                ("q", &format!("{words}{without}")),
                 // General and anime, not photos of people.
                 ("categories", "110"),
                 // Only what's fit for work.
@@ -136,8 +141,18 @@ pub fn is_search(page: &str) -> bool {
     }
 }
 
+/// `word` as search engines take it: in quotes, if it's more than one.
+pub(super) fn quoted(word: &str) -> String {
+    let word = word.replace('"', "");
+    if word.contains(char::is_whitespace) {
+        format!("\"{word}\"")
+    } else {
+        word
+    }
+}
+
 /// `wish` and the theme's words, unless it has them already.
-fn with_theme(wish: &str, theme: &str) -> String {
+pub(super) fn with_theme(wish: &str, theme: &str) -> String {
     if theme.is_empty() || wish.to_lowercase().contains(&theme.to_lowercase()) {
         wish.to_owned()
     } else {
@@ -146,9 +161,10 @@ fn with_theme(wish: &str, theme: &str) -> String {
 }
 
 /// `wish` as a Danbooru tag: `nayru's_love`. A star would match anything, and
-/// a space would start another tag.
-fn tag(wish: &str) -> String {
-    wish.replace('*', "")
+/// a space would start another tag. Its tags are plain ASCII: `pokemon`.
+pub(super) fn tag(wish: &str) -> String {
+    deunicode::deunicode(wish)
+        .replace('*', "")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join("_")
@@ -163,6 +179,7 @@ mod tests {
         Theme {
             name: "The Legend of Zelda".into(),
             search: "zelda".into(),
+            ..Theme::default()
         }
     }
 
@@ -222,6 +239,7 @@ mod tests {
         let unnamed = Theme {
             name: "Okami".into(),
             search: " ".into(),
+            ..Theme::default()
         };
         assert_eq!(with_theme("Issun", unnamed.search_words()), "Issun Okami");
     }
@@ -258,6 +276,21 @@ mod tests {
         ] {
             assert!(!is_search(page), "{page}");
         }
+    }
+
+    #[test]
+    fn leaves_words_out_where_a_site_can() {
+        let theme = Theme {
+            leave_out: "chibi, fan game,, ".into(),
+            ..zelda()
+        };
+        let query = |site| {
+            let url = search_url(site, "Link", &theme).unwrap();
+            let (_, words) = url.query_pairs().find(|(name, _)| name == "q").unwrap();
+            words.into_owned()
+        };
+        assert_eq!(query(ThemedSite::GoogleImages), r#"Link zelda art -chibi -"fan game""#);
+        assert_eq!(query(ThemedSite::Wallhaven), r#"Link zelda -chibi -"fan game""#);
     }
 
     #[test]

@@ -12,4 +12,14 @@ export type Theme = {
    * The words added to each search, `zelda`; the name when blank.
    */
   search: string;
+  /**
+   * What no picture may be called or tagged, separated by commas:
+   * `chibi, cosplay`.
+   */
+  leaveOut: string;
+  /**
+   * The addresses of wikis about it, separated by commas, for its official
+   * art: `zelda.fandom.com`.
+   */
+  wikis: string;
 };

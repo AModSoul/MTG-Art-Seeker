@@ -79,6 +79,14 @@ export const api: typeof realApi = {
   boardCredits: async () => "",
   sendBoardToCardAnvil: notWhileShooting,
   findThemedArt: done,
+  editBoard: notWhileShooting,
+  correctBoardCard: notWhileShooting,
+  searchBoardArt: async () => [],
+  stopBoardSearch: done,
+  searchRowArt: notWhileShooting,
+  pickFoundArt: notWhileShooting,
+  openFoundArt: done,
+  openBraveKeys: done,
   // The recorded events, all at once, as a fast run would send them.
   startRun: async (_input, _settings, onEvent) => {
     setTimeout(() => recording().events.forEach(onEvent));
