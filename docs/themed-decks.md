@@ -1,13 +1,13 @@
 # Themed decks
 
-The plan for finding art for a **themed deck**: a Commander deck where every card is reskinned as
+How the app finds art for a **themed deck**: a Commander deck where every card is reskinned as
 something from a game, a show or a book, and each needs art of its own. Sol Ring becomes the
 Triforce; Command Tower becomes Hyrule Castle.
 
 The app already finds Magic's own art. Here the art isn't Magic's: it's official art of the theme,
 or fan art by a real person. Finding it is slow because it's done a card at a time, on five or six
-sites, with the results kept in browser tabs and a spreadsheet. The app should hold the list, open
-the right search for each card, save what the user picks, and keep who made it and where it's from.
+sites, with the results kept in browser tabs and a spreadsheet. The app holds the list, makes the
+search for each card, saves what the user picks, and keeps who made it and where it's from.
 
 **Status:** see [Build order](#build-order).
 
@@ -24,8 +24,8 @@ the right search for each card, save what the user picks, and keep who made it a
   the deck. This is for a person's own proxies: the app gives no licence to use the art, and it
   says so.
 
-Out of scope: making or editing the card (that's Card Anvil's), matching ideas to cards, and
-sites that forbid automated searches, which the user browses by hand in the finder window.
+Out of scope: making or editing the card (that's Card Anvil's), and matching ideas to cards. Sites
+that forbid automated searches are only browsed by hand, in the finder window.
 
 ## The wish list
 
@@ -68,7 +68,12 @@ A file can be UTF-8, UTF-16 or, for Excel's plain CSV, in the encoding of the co
 {
   "schemaVersion": 1,
   "title": "Hyrule",
-  "theme": { "name": "The Legend of Zelda", "search": "zelda" },
+  "theme": {
+    "name": "The Legend of Zelda",
+    "search": "zelda",
+    "leaveOut": "chibi, cosplay",
+    "wikis": "zelda.fandom.com, zeldawiki.wiki"
+  },
   "cards": [
     {
       "name": "Sol Ring",
@@ -90,9 +95,12 @@ A file can be UTF-8, UTF-16 or, for Excel's plain CSV, in the encoding of the co
 - `wishes` are in order of preference. Each is a name, or an object with `name`, `kind`
   (`character`, `creature`, `item`, `location`, `event`) and `aliases`, other names for the same thing.
 - Without `wishes`, they're read from `nickname`, as a spreadsheet's are.
-- `idea` is `decided`, `undecided`, or `keepOriginal` for a card that keeps Magic's art.
+- `idea` is `decided`, `undecided`, or `keepOriginal` for a card that keeps Magic's art. In a
+  spreadsheet with no column for it, a card with a nickname counts as decided.
 - `theme.search` is the word added to each search. A wish that has it already (`Princess Zelda`)
   is left alone.
+- `theme.leaveOut` is what no picture may be called or tagged, and `theme.wikis` where its official
+  art is. Both are lists separated by commas, and can be changed in the board's search options.
 - Fields the app doesn't know are ignored, so later ones can be added without a new version.
 
 ## The board
@@ -100,14 +108,16 @@ A file can be UTF-8, UTF-16 or, for Excel's plain CSV, in the encoding of the co
 A wish list becomes a **board**: a row for each face that needs art. A row has its printing, its
 wishes and the picture picked for it. Each printing is looked up in the card data first, then on
 Scryfall, like any other. A name neither knows is kept on the board and marked, so one typo doesn't
-lose a row. If Scryfall can't be asked, no board is made: every name would look like a typo.
+lose a row: the user types the right one there. A card with more than one picture then gets its
+other rows at the end of the board, as a row is known by its place and none may move; it's shown
+beside the first. If Scryfall can't be asked, no board is made: every name would look like a typo.
 
 A deck takes days to fill, so a board is kept: one JSON file each in the `themed` folder beside the
 settings. It's saved after every change.
 
-### Looking for a card's art
+### Looking on a site
 
-Each row opens the **finder window** on a search for its wish. The core builds the address
+Each row can open the **finder window** on a search for its wish. The core builds the address
 (`themed::search`), as it does for a larger copy:
 
 | Site          | How it's searched                                                                                                                                                                       |
@@ -159,59 +169,75 @@ their mind, but it isn't shown, counted, credited or sent.
 
 ## Generated art
 
-In order of how much each can be trusted:
+How a picture is judged, by how much each can be trusted:
 
-1. **The site's own label or tag.** Danbooru tags it (`ai-generated`, `ai-assisted`); drop
-   those from an automatic search. DeviantArt and Pixiv label it on the page.
+1. **The site's own label or tag.** Danbooru tags it (`ai-generated`, `ai-assisted`), and those are
+   dropped, as is any picture whose title or post says so. DeviantArt and Pixiv label it on the
+   page, which a search doesn't see.
 2. **The date it was first posted.** Before July 2022, almost nothing was generated. Some addresses
    hold the date: Pixiv's image paths, and the ids in X's.
-3. **What the user sees.** The board says what isn't known, rather than that an image is fine.
+   A search shows DeviantArt's older pictures first.
+3. **What the user sees.** The board says when a picture was posted, and that many of DeviantArt's
+   newer ones are generated, rather than that a picture is fine.
 
 A detector would only ever be a hint to look again: they're wrong too often to hide a real
 person's work. None is planned.
 
 ## Searching for the user
 
-Later, the app asks the sites that allow it and shows small pictures for every row at once, so the
-user picks from a page instead of opening a search per card.
+The app asks the sites that allow it, and shows small pictures to choose from under each row:
+**Search for all** looks for every row that needs art, and **Search** for one, in the words typed
+there. `themed::find` does it. A picture that's chosen is downloaded whole and saved as any pick is,
+with the artist and page the site gave.
 
-On a trial of 20 varied cards from a real themed deck, searching Danbooru, Safebooru.org and
-Wallhaven found a picture good enough for 10. Adding DeviantArt's feed made it 13. The 20 took 39
-seconds. Characters and famous items did well; places, small items and events did badly. So the
-automatic search will never cover a whole deck, and the finder window comes first.
+| Site          | What's asked                                                                                                             | What it says of a picture                                   |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- |
+| Wikis         | The files that show the wish, artwork first. Any that runs MediaWiki; Fandom's, by the theme's name, if none is given    | Its size. Marked **Official**, if it's filed as artwork     |
+| Danbooru      | The wish's and the theme's tags; with too few, what the artist called it. Its all-ages site                              | Its artist, their page, its size, and whether it's official |
+| Wallhaven     | The words, at least 1000 × 700, all-ages. It takes no generated art                                                      | Its size, and sometimes the artist's page                   |
+| Bluesky       | The words and `fanart`. Posts that warn of what they show, or don't name the wish, are left out                          | The poster, the post and its size                           |
+| Safebooru.org | The wish's tag, liked most first. The theme's tag is looked for in what comes back                                       | The artist's page and its size                              |
+| DeviantArt    | The words, through its public feed: about 1,000 pixels, so the page is worth a look. Only for rows the others can't fill | Its artist and page                                         |
+| The web       | Brave's image search, with the user's own key, only for a row nothing usable was found for                               | The page it's on                                            |
 
-| Site              | Terms, as read in December 2026                                                                                     |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Danbooru          | Has an API and help pages for it; `robots.txt` discourages crawlers. Two tags a search. Slowly, and stop if refused |
-| Safebooru.org     | Its terms allow the API if it isn't hammered. Gives no artist                                                       |
-| Wallhaven         | API, 45 requests a minute. Artist often missing                                                                     |
-| DeviantArt        | Public feed, images about 900 pixels: enough to choose from, then open the page for the full one                    |
-| ArtStation, Pixiv | By hand only                                                                                                        |
-| Reddit            | Skipped: access is closing                                                                                          |
+ArtStation and Pixiv are by hand only, and Reddit is skipped, since access to it is closing.
 
-Each gets a limiter of its own in `http::Http`, like every other site.
+- **Slowly.** Each site is asked at most once every 1.4 seconds, all at the same time as each other
+  (`Http::search`). A 100-card deck takes about four minutes, and rows fill as it goes.
+- **A site that refuses is left alone** for the rest of the search, and the user is told which and
+  why. DeviantArt refused after about 25 searches in a trial, which is why it's asked last.
+- **Up to three names** are tried for a row, its wishes first, until six pictures print at 300 DPI.
+- **The same picture is shown once**: by its checksum, the post it's from, or its looks. The largest
+  copy is kept, with whoever any of them credits.
+- **Wikis.** Some disallow their API to crawlers in `robots.txt`. This isn't one: it asks for one
+  subject at a time when the user says to, and stops if it's refused.
+- **Nothing found is kept** after the app closes, only what's picked. Brave's terms ask for that.
+
+On a trial of 20 varied cards from a real themed deck, an earlier version without wikis or Bluesky
+found a picture good enough for 13. Characters and famous items did well; places, small items and
+events did badly, so the finder window still matters.
 
 ## Build order
 
 **1. The board, searched by hand** (`feat/themed-decks`)
 
-- [x] `core`: read a wish list from a spreadsheet, JSON or a card list
-- [x] `core`: build a board, a row for each face, and keep it on disk
-- [x] `core`: build each site's search
-- [x] `core`: save a pick, with its artist, page and size
-- [x] `desktop`: commands, and the finder window saving to a board
-- [x] `desktop`: the board
+- [x] `core`: read a wish list, build a board and keep it on disk, build each site's search, save a pick
+- [x] `desktop`: the board, and the finder window saving to it
 - [x] Send a board to Card Anvil, and write its credits list
-- [ ] Correct a card's name on the board; today the list is corrected and the deck started again
-- [ ] Try it in the real app: the finder window saving to a board, and Card Anvil taking one
-- [ ] README and screenshots (the header has a new button)
+- [x] Correct a card's name on the board
 
-**2. Search for the user:** Danbooru, Wallhaven, Safebooru.org and DeviantArt for every row; choose
-from small pictures; the same picture on two sites shown once; words to leave out.
+**2. Search for the user**
 
-**3. More places:** Bluesky; a theme's official art from its wiki, where the wiki agrees.
+- [x] Danbooru, Wallhaven, Safebooru.org and DeviantArt for every row, to choose from small pictures
+- [x] The same picture on two sites shown once; words to leave out
 
-**4. The hard cards:** a web image search, with the user's own key, for rows nothing was found for.
+**3. More places**
+
+- [x] Bluesky, and a theme's official art from any wiki
+
+**4. The hard cards**
+
+- [x] A web image search, with the user's own key, for rows nothing was found for
 
 Not planned until asked for: reading `.xlsx` directly (a paste does the same), several pictures for
 one card's copies (six Forests with six pictures), and suggesting ideas for cards that have none.

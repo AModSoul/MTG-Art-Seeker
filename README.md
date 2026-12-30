@@ -116,6 +116,22 @@ only when you ask, and only its images. You can sign in to a site in that window
 sites** forgets it. Whatever you save or ask about, a note in the window's corner says what came of
 it: saved, too small, a card scan, or not the art.
 
+**Themed decks.** For a deck reskinned as something else, where Sol Ring is the Triforce and Command
+Tower is Hyrule Castle, the palette button in the header opens the themed decks. Start one from a
+list of your cards and what each should show: cells pasted from a spreadsheet with `Card Name` and
+`Nickname` columns, JSON ([its format](docs/themed-decks.md#json)), or a plain card list, to fill in
+as you go. **Search for all** then looks for each card's art on the theme's wikis, Danbooru's
+all-ages site, Wallhaven, Bluesky and Safebooru.org, and on DeviantArt for what those don't have,
+and shows small pictures to choose from. A 100-card deck takes about four minutes. Click a picture
+to save it, with its artist and page. For a card nothing suits, change the words and **Search**
+again, or **Look on a site**: Google Images, ArtStation, Pixiv and others open in the app's own
+window, where you save an image as you do a larger copy.
+
+The deck's search options say which wikis to look in, and what to leave out. The app drops what a
+site or its poster says is generated, and says when a picture was posted, but it can't tell for you:
+look at a picture's page if you want to be sure. **Copy credits** lists who made each picture and
+where it's from. The art is its artists', for your own proxies.
+
 **Send to Card Anvil.** [Card Anvil](https://cardanvil.com) makes cards from art. When a run ends,
 **Send to Card Anvil** hands it the art the run saved, or the anvil button by a card's name sends
 just that card's (the folder button beside it shows the card's art in its folder). Card Anvil opens, or comes to the front, and asks which group of cards to put the art in,
@@ -144,6 +160,7 @@ With **Send each download to Card Anvil** on, every run that saves art is sent w
 | Folders                          | Source and layout              | a folder per card type can be added                                                                        |
 | Replace files of one name        | On                             | otherwise the new file is numbered: `Name (1).jpg`                                                         |
 | Related tokens                   | Always ask                     | or always import, or never import, the tokens and emblems a download's cards make                          |
+| Brave Search key                 | None                           | your own key, to search the web for a themed deck's cards the art sites have nothing for                   |
 | Card Anvil app                   | Found automatically            | or a copy you choose, such as a development build                                                          |
 | Send each download to Card Anvil | Off                            | when a download finishes with art saved, and wasn't cancelled                                              |
 
