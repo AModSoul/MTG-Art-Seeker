@@ -230,6 +230,8 @@ fn read_card_list(text: &str) -> WishList {
     let cards = parse_list(text)
         .cards
         .into_iter()
+        // A spreadsheet's one column of cards, under its header.
+        .filter(|card| !matches!(Column::of(&card.name), Some((Column::Name, _))))
         .map(|card| WishCard {
             quantity: line_count(&card.line).unwrap_or(1),
             set: card.set,
@@ -334,34 +336,52 @@ enum Column {
 }
 
 impl Column {
-    /// The column a header names, by the words in it. Another tracker's words
-    /// for something else (`Alter Status`, `Deck Notes`) must not match.
-    fn of(header: &str) -> Option<Self> {
+    /// The column a header names, by the words in it, and whether it can't
+    /// mean another: `Reskin Name` can't, and `Reskin` may only say whether the
+    /// card has one. Another tracker's words for something else (`Alter
+    /// Status`, `Deck Notes`, `Game Changer`) must not match.
+    fn of(header: &str) -> Option<(Self, bool)> {
         let header = header.trim().trim_start_matches('#').trim().to_lowercase();
-        let has = |words: &[&str]| words.iter().any(|word| header.contains(word));
-        let is = |words: &[&str]| words.contains(&header.as_str());
-        Some(if has(&["nickname", "reskin", "flavor name", "flavour name"]) {
-            Self::Nickname
-        } else if has(&["card name"]) || is(&["card", "name"]) {
-            Self::Name
-        } else if has(&["qty", "quantity"]) || is(&["count"]) {
-            Self::Quantity
+        let words: Vec<&str> = header.split(|c: char| !c.is_alphanumeric()).collect();
+        let has = |wanted: &[&str]| {
+            let is_wanted = |word: &str| wanted.contains(&word);
+            words
+                .iter()
+                .any(|word| is_wanted(word) || word.strip_suffix('s').is_some_and(is_wanted))
+        };
+        let says = |phrases: &[&str]| phrases.iter().any(|phrase| header.contains(phrase));
+        let is = |headers: &[&str]| headers.contains(&header.as_str());
+        let reskin =
+            says(&["nickname", "flavor name", "flavour name"]) || words.iter().any(|word| word.starts_with("reskin"));
+
+        Some(if has(&["status"]) {
+            let of_the_idea = reskin || has(&["flavor", "flavour", "idea"]);
+            if !of_the_idea && !is(&["status"]) {
+                return None;
+            }
+            (Self::Idea, of_the_idea)
+        } else if is(&["idea"]) {
+            (Self::Idea, true)
+        } else if says(&["art source", "art link"]) || is(&["link"]) {
+            (Self::Link, !is(&["link"]))
+        } else if says(&["art concept", "art notes", "art idea"]) || reskin && has(&["note"]) && !says(&["name"]) {
+            (Self::Notes, true)
+        } else if says(&["artist"]) {
+            (Self::Artist, true)
+        } else if reskin {
+            (Self::Nickname, says(&["name"]))
+        } else if says(&["card name"]) || is(&["card", "name"]) {
+            (Self::Name, says(&["card name"]))
+        } else if says(&["qty", "quantity"]) || is(&["count"]) {
+            (Self::Quantity, true)
         } else if is(&["set", "set code"]) {
-            Self::Set
+            (Self::Set, true)
         } else if is(&["collector number", "number"]) {
-            Self::Number
+            (Self::Number, true)
         } else if is(&["kind"]) {
-            Self::Kind
-        } else if has(&["flavor status", "flavour status", "idea status"]) || is(&["idea", "status"]) {
-            Self::Idea
-        } else if has(&["art source", "art link"]) || is(&["link"]) {
-            Self::Link
-        } else if has(&["art concept", "art notes", "art idea"]) {
-            Self::Notes
-        } else if has(&["artist"]) {
-            Self::Artist
-        } else if has(&["game", "lore", "episode", "book"]) {
-            Self::From
+            (Self::Kind, true)
+        } else if has(&["game", "lore", "episode", "book"]) && !has(&["changer"]) {
+            (Self::From, is(&["game", "lore", "episode", "book"]))
         } else {
             return None;
         })
@@ -372,43 +392,55 @@ impl Column {
 const HEADER_WITHIN: usize = 20;
 
 /// The cards of a table, or `None` if it has no header row this app knows:
-/// one that names the card's column and another. A card list isn't one.
+/// one that names the card's column, and another. A card list isn't one.
 fn read_table(text: &str) -> Option<WishList> {
     // A spreadsheet's paste is split by tabs. Semicolons are what Excel
     // writes where a comma is the decimal point.
-    b"\t,;".iter().find_map(|&delimiter| {
-        let rows: Vec<csv::StringRecord> = csv::ReaderBuilder::new()
+    let tables = b"\t,;".map(|delimiter| {
+        csv::ReaderBuilder::new()
             .delimiter(delimiter)
             .has_headers(false)
             .flexible(true)
             .from_reader(text.as_bytes())
             .records()
             .filter_map(std::result::Result::ok)
-            .collect();
-        let (at, columns) = rows
-            .iter()
-            .take(HEADER_WITHIN)
-            .enumerate()
-            .find_map(|(at, row)| Some((at, columns(row)?)))?;
-        Some(WishList {
-            cards: rows[at + 1..].iter().filter_map(|row| card_in(row, &columns)).collect(),
-            ..WishList::default()
+            .collect::<Vec<csv::StringRecord>>()
+    });
+    // The other columns may all be ones this app doesn't know, but a row with
+    // one it does is surer to be the header.
+    [2, 1].into_iter().find_map(|known| {
+        tables.iter().find_map(|rows| {
+            let (at, columns) = rows
+                .iter()
+                .take(HEADER_WITHIN)
+                .enumerate()
+                .find_map(|(at, row)| Some((at, columns(row, known)?)))?;
+            Some(WishList {
+                cards: rows[at + 1..].iter().filter_map(|row| card_in(row, &columns)).collect(),
+                ..WishList::default()
+            })
         })
     })
 }
 
-/// What each column of a header row holds, the first of each kind; `None` if
-/// it isn't one.
-fn columns(row: &csv::StringRecord) -> Option<Vec<(Column, usize)>> {
+/// What each column of a header row holds: of each kind, the first that can't
+/// mean another, or else the first. `None` if it isn't one, which has more than
+/// one header, and `known` of them that this app knows.
+fn columns(row: &csv::StringRecord, known: usize) -> Option<Vec<(Column, usize)>> {
     let mut columns: Vec<(Column, usize)> = Vec::new();
-    for (at, header) in row.iter().enumerate() {
-        if let Some(column) = Column::of(header) {
-            if !columns.iter().any(|(known, _)| *known == column) {
-                columns.push((column, at));
+    for sure in [true, false] {
+        for (at, header) in row.iter().enumerate() {
+            match Column::of(header) {
+                Some((column, is_sure)) if is_sure == sure && !columns.iter().any(|(held, _)| *held == column) => {
+                    columns.push((column, at));
+                }
+                _ => {}
             }
         }
     }
-    (columns.len() >= 2 && columns.iter().any(|(column, _)| *column == Column::Name)).then_some(columns)
+    let headers = row.iter().filter(|header| !header.trim().is_empty()).count();
+    let names_cards = columns.iter().any(|(column, _)| *column == Column::Name);
+    (names_cards && headers > 1 && columns.len() >= known).then_some(columns)
 }
 
 fn card_in(row: &csv::StringRecord, columns: &[(Column, usize)]) -> Option<WishCard> {
@@ -519,6 +551,40 @@ Qty\tCategory / Role\tMTG Card Name\tReskin Nickname\tGame / Lore Ref\tFlavor St
 
         let semicolon = "\u{feff}Card;Nickname\nSol Ring;Triforce\n";
         assert_eq!(read(semicolon).unwrap().cards[0].nickname, "Triforce");
+    }
+
+    #[test]
+    fn needs_only_the_cards_column() {
+        for text in [
+            "My card name tracker\t\nCard Name\tSubject\nSol Ring\tTriforce\nForest\tLost Woods\n",
+            "Name,Subject\nSol Ring,Triforce\nForest,Lost Woods\n",
+            // One column copied alone: a card list, which has counts.
+            "Card Name\nSol Ring\n1 Forest\n",
+        ] {
+            let list = read(text).unwrap();
+            let names: Vec<_> = list.cards.iter().map(|card| card.name.as_str()).collect();
+            assert_eq!(names, ["Sol Ring", "Forest"], "{text}");
+        }
+    }
+
+    #[test]
+    fn takes_the_header_that_says_it_best() {
+        let card = |headers: &str, cells: &str| read(&format!("{headers}\n{cells}\n")).unwrap().cards.remove(0);
+        let ring = card(
+            "Card Name\tReskin Status\tReskinned?\tReskin Name\tGame Changer\tGame Plan\tGame\tReskin Notes",
+            "Sol Ring\tLocked\tyes\tThe Triforce\tno\tramp\tOcarina of Time\tGold",
+        );
+        assert_eq!((ring.nickname.as_str(), ring.idea), ("The Triforce", Idea::Decided));
+        assert_eq!((ring.from.as_str(), ring.notes.as_str()), ("Ocarina of Time", "Gold"));
+        // With nothing better, what might be it is.
+        for reskin in ["Reskin", "Reskinned as", "Reskin Concept", "Reskin Name / Notes"] {
+            let ring = card(
+                &format!("Card\t{reskin}\tEpisodes\tStatus"),
+                "Sol Ring\tThe Triforce\tPilot\tLocked",
+            );
+            assert_eq!((ring.nickname.as_str(), ring.idea), ("The Triforce", Idea::Decided));
+            assert_eq!(ring.from, "Pilot");
+        }
     }
 
     #[test]

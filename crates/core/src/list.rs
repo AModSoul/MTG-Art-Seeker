@@ -4,6 +4,7 @@
 
 use std::{path::Path, sync::LazyLock};
 
+use encoding_rs::{Encoding, WINDOWS_1252};
 use regex::Regex;
 use serde::Serialize;
 use ts_rs::TS;
@@ -83,13 +84,60 @@ pub struct ListFile {
 impl ListFile {
     pub fn read(path: &Path) -> std::io::Result<Self> {
         Ok(Self {
-            text: std::fs::read_to_string(path)?,
+            text: decode(std::fs::read(path)?, legacy_encoding())?,
             name: path
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_default(),
         })
     }
+}
+
+/// The encoding of the computer's older programs, which Excel still writes its
+/// plain CSV in: on Windows, whichever its language has.
+fn legacy_encoding() -> &'static Encoding {
+    #[cfg(windows)]
+    {
+        let page = windows_registry::LOCAL_MACHINE
+            .open(r"SYSTEM\CurrentControlSet\Control\Nls\CodePage")
+            .and_then(|key| key.get_string("ACP"));
+        if let Some(encoding) = page.ok().and_then(|page| code_page(&page)) {
+            return encoding;
+        }
+    }
+    WINDOWS_1252
+}
+
+/// The encoding Windows numbers `page`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn code_page(page: &str) -> Option<&'static Encoding> {
+    let label = match page {
+        "932" => "shift_jis",
+        "936" => "gbk",
+        "949" => "euc-kr",
+        "950" => "big5",
+        page => &format!("windows-{page}"),
+    };
+    Encoding::for_label(label.as_bytes())
+}
+
+/// A file's text: UTF-8, UTF-16, which is what Excel calls Unicode text, or
+/// else `legacy`.
+fn decode(bytes: Vec<u8>, legacy: &'static Encoding) -> std::io::Result<String> {
+    if let Some((encoding, _)) = Encoding::for_bom(&bytes) {
+        return Ok(encoding.decode(&bytes).0.into_owned());
+    }
+    String::from_utf8(bytes).or_else(|error| {
+        let bytes = error.into_bytes();
+        // A spreadsheet or an image, not text in another encoding.
+        if bytes.contains(&0) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "it isn't a text file",
+            ));
+        }
+        Ok(legacy.decode(&bytes).0.into_owned())
+    })
 }
 
 /// Section headings deck sites put in their exports. A line that is one of
@@ -251,6 +299,31 @@ mod tests {
         assert_eq!(parse("4x Damnation"), card("Damnation", None, None));
         assert_eq!(parse("SB: 2 Damnation"), card("Damnation", None, None));
         assert_eq!(parse("100 Swamp"), card("Swamp", None, None));
+    }
+
+    #[test]
+    fn reads_the_encodings_excel_writes() {
+        let name = "Lim-Dûl's Vault";
+        let utf_16 = |mark: [u8; 2], bytes: fn(u16) -> [u8; 2]| {
+            let mut text = mark.to_vec();
+            text.extend(name.encode_utf16().flat_map(bytes));
+            text
+        };
+        for bytes in [
+            name.as_bytes().to_vec(),
+            format!("\u{feff}{name}").into_bytes(),
+            b"Lim-D\xfbl's Vault".to_vec(),
+            utf_16([0xff, 0xfe], u16::to_le_bytes),
+            utf_16([0xfe, 0xff], u16::to_be_bytes),
+        ] {
+            assert_eq!(decode(bytes, WINDOWS_1252).unwrap(), name);
+        }
+        let cyrillic = code_page("1251").unwrap();
+        assert_eq!(decode(b"\xcc\xe5\xf7".to_vec(), cyrillic).unwrap(), "Меч");
+        assert_eq!(code_page("932"), Some(encoding_rs::SHIFT_JIS));
+        // UTF-8, which isn't one of them.
+        assert_eq!(code_page("65001"), None);
+        assert!(decode(b"PK\x03\x04\x00\xff".to_vec(), WINDOWS_1252).is_err());
     }
 
     #[test]
