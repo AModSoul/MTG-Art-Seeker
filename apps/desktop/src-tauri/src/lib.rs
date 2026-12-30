@@ -1040,6 +1040,7 @@ pub fn run() {
             themed::find_themed_art,
             themed::search_board_art,
             themed::stop_board_search,
+            themed::turn_safe_search_on,
             themed::search_row_art,
             themed::view_found_art,
             themed::pick_found_art,

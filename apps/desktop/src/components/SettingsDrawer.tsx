@@ -31,6 +31,7 @@ import {
   DrawerTitle,
   DrawerTrigger,
 } from "@/components/ui/drawer";
+import { SafeSearch } from "@/components/SafeSearch";
 import { Field } from "@mtg-art/ui/field";
 import { SegmentedControl } from "@mtg-art/ui/segmented-control";
 import {
@@ -292,6 +293,7 @@ function SettingsForm({ settings }: { settings: Settings }) {
       <Fieldset.Root>
         <Fieldset.Legend>Themed decks</Fieldset.Legend>
         <Fieldset.Content>
+          <SafeSearch />
           <Field
             label="Brave Search key"
             helperText="Optional. Searches the web for cards the art sites have nothing for. Brave gives you a key, and may charge you for searches."

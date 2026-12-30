@@ -139,7 +139,9 @@ export const api = {
   /** Looks for `wish` to be the art of a row, on the same sites. With `more`, for what it hasn't
    * found yet, which comes after what it has. */
   searchRowArt: (board: string, row: number, wish: string, more: boolean, settings: Settings) =>
-    invoke<RowArt>("search_row_art", { board, row, wish, more, settings }),
+    invoke<RowArt | null>("search_row_art", { board, row, wish, more, settings }),
+  /** Forgets what was found with NSFW allowed, and stops what's still looking for it. */
+  turnSafeSearchOn: () => invoke<void>("turn_safe_search_on"),
   /** Downloads the picture `id` that was found for a row, to see it large. */
   viewFoundArt: (board: string, row: number, id: number) =>
     invoke<FullArt>("view_found_art", { board, row, id }),

@@ -58,6 +58,8 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub brave_key: Option<String>,
+    /// Whether a search for a themed deck's art may show what isn't safe for work.
+    pub allow_nsfw: bool,
 }
 
 /// Whether a download adds the tokens and emblems its cards make.
@@ -135,6 +137,7 @@ impl Default for Settings {
             auto_send_to_card_anvil: false,
             tokens: TokenImport::Ask,
             brave_key: None,
+            allow_nsfw: false,
         }
     }
 }
@@ -198,6 +201,7 @@ mod tests {
             full_card_query: "is:showcase".into(),
             tokens: TokenImport::Always,
             brave_key: Some("abc".into()),
+            allow_nsfw: true,
             ..Settings::default()
         };
         settings.save(&path).unwrap();
@@ -213,6 +217,7 @@ mod tests {
         assert_eq!(loaded.full_card, FullCardMode::Off);
         assert_eq!(loaded.full_card_query, "border:borderless");
         assert_eq!(loaded.tokens, TokenImport::Ask);
+        assert!(!loaded.allow_nsfw);
     }
 
     #[test]

@@ -12,8 +12,10 @@ import {
   wantedRow,
 } from "@/__fixtures__/themed";
 import { api } from "@/api";
+import { useSettings } from "@/store";
 import { useThemed } from "@/themedStore";
 
+import { SettingsDrawer } from "./SettingsDrawer";
 import { ThemedView } from "./ThemedView";
 
 const meta = {
@@ -309,7 +311,9 @@ export const FindsMore: Story = {
 
     // A site that couldn't be asked may have more.
     mocked(api.searchRowArt).mockResolvedValue({
-      art: await api.searchRowArt(hyrule.id, 0, "", true, defaultSettings).then(({ art }) => art),
+      art: await api
+        .searchRowArt(hyrule.id, 0, "", true, defaultSettings)
+        .then((found) => found?.art ?? []),
       from: 14,
       ended: false,
       trouble: [{ site: "Danbooru", message: "it couldn't be reached" }],
@@ -449,6 +453,66 @@ export const FindsNothing: Story = {
   play: async ({ canvas }) => {
     await userEvent.type(canvas.getByLabelText(/^What to look for/), "{Enter}");
     await expect(await canvas.findByText(/^Nothing found\./)).toBeVisible();
+  },
+};
+
+/** Turning Safe Search back on takes away what was found without it, even by a search that's
+ * still going, and leaves the rest. */
+export const TurnsSafeSearchBackOn: Story = {
+  render: () => (
+    <>
+      <SettingsDrawer />
+      <ThemedView />
+    </>
+  ),
+  beforeEach: () => {
+    const [safe, other] = [foundArt.slice(0, 1), foundArt.slice(1, 2)];
+    const unsafe = other.map((art) => ({ ...art, nsfw: true }));
+    useSettings.setState({ settings: { ...defaultSettings, allowNsfw: true } });
+    useThemed.setState({
+      board: {
+        ...hyrule,
+        rows: [wantedRow, { ...wantedRow, card: 1, nickname: "Ganon" }, { ...pickedRow, card: 2 }],
+      },
+      found: { [hyrule.id]: { 0: [...safe, ...unsafe], 1: unsafe } },
+    });
+  },
+  play: async ({ canvas }) => {
+    const waiting: (() => void)[] = [];
+    // One is stopped, and the other's answer was already on its way.
+    mocked(api.searchRowArt).mockImplementation(async (_board, at) => {
+      await new Promise<void>((resolve) => waiting.push(resolve));
+      const art = foundArt.map((found) => ({ ...found, nsfw: true }));
+      return at === 0 ? null : { art, from: 0, ended: false, trouble: [] };
+    });
+    const pictures = () => canvas.queryAllByRole("button", { name: /^Use this for/ });
+    await expect(pictures()).toHaveLength(3);
+    const search = canvas.getByRole("button", { name: "Search for The Triforce" });
+    await userEvent.click(search);
+    await userEvent.click(canvas.getByRole("button", { name: "Search for Ganon" }));
+    await waitFor(() => expect(waiting).toHaveLength(2));
+
+    await userEvent.click(canvas.getByRole("button", { name: "Settings" }));
+    const nsfw = await screen.findByRole("checkbox", { name: "Allow NSFW" });
+    await expect(nsfw).toBeChecked();
+    await userEvent.click(nsfw);
+    await expect(nsfw).not.toBeChecked();
+    await expect(screen.queryByRole("alertdialog")).toBeNull();
+    await expect(api.turnSafeSearchOn).toHaveBeenCalled();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(pictures()).toHaveLength(1));
+    await expect(pictures()[0]).toHaveAccessibleName(/^Use this for The Triforce/);
+    await expect(canvas.getByRole("button", { name: "Find more for Ganon" })).toBeDisabled();
+    await expect(canvas.getByAltText("The art picked for Hyrule Castle")).toBeVisible();
+    await expect(await screen.findByText("Safe Search is on")).toBeInTheDocument();
+
+    for (const answer of waiting) answer();
+    await waitFor(() => expect(search).toHaveAttribute("aria-busy", "false"));
+    await waitFor(() =>
+      expect(screen.getAllByText("Safe Search stopped a search")).toHaveLength(2),
+    );
+    await expect(pictures()).toHaveLength(1);
   },
 };
 

@@ -6,11 +6,7 @@
 //! changed. The user may be typing in the main window while an image they
 //! saved in the finder window lands.
 
-use std::{
-    collections::{HashMap, HashSet},
-    path::Path,
-    sync::Mutex,
-};
+use std::{collections::HashSet, path::Path, sync::Mutex};
 
 use mtg_art_core::{
     card_anvil::CardAnvilSend,
@@ -18,7 +14,7 @@ use mtg_art_core::{
     settings::{ScryfallImage, Settings},
     themed::{
         board::{self, default_boards_dir, Board, BoardEdit, BoardRow, BoardSummary, Boards, RowEdit},
-        find::{self, Candidate, Finder, FoundArt, FullArt, Rest, RowArt, SearchEvent},
+        find::{self, kept::Kept, Candidate, Finder, FullArt, RowArt, SearchEvent},
         save::{credit, discard, save_pick, PickedArt},
         search::{search_url, ThemedSite},
         wishlist::{self, Theme},
@@ -35,21 +31,13 @@ use crate::{attention, finder, lock, send_files, AppState, Choices, CommandResul
 pub struct Themed {
     boards: Boards,
     changing: tokio::sync::Mutex<()>,
-    /// The pictures found for each board's rows, by the board's id and the row's
-    /// place in it. Only for as long as the app runs.
-    found: Mutex<HashMap<String, HashMap<u32, RowFound>>>,
+    /// The pictures found for each board's rows. Only for as long as the app runs.
+    found: Mutex<Kept>,
     /// The search for a whole board's art, when there's been one.
     searching: Mutex<DeckSearch>,
 }
 
 const NOT_KEPT: &str = "That picture isn't kept any more. Search again.";
-
-/// The pictures found for a row, and what's left to find.
-#[derive(Default)]
-struct RowFound {
-    art: Vec<Candidate>,
-    rest: Rest,
-}
 
 /// The last search for a whole board's art.
 #[derive(Default)]
@@ -70,46 +58,6 @@ impl Themed {
             found: Mutex::default(),
             searching: Mutex::default(),
         })
-    }
-
-    /// Keeps what was found for a row, in place of what was before, and says how
-    /// the board shows it.
-    fn keep_found(&self, at: RowAt, art: Vec<Candidate>) -> Vec<FoundArt> {
-        let shown = art.iter().map(FoundArt::from).collect();
-        let found = RowFound {
-            art,
-            rest: Rest::default(),
-        };
-        lock(&self.found).entry(at.board).or_default().insert(at.row, found);
-        shown
-    }
-
-    /// The pictures found for a row so far, and what's left to find: which is
-    /// taken, until [`Self::keep_more`].
-    fn found_so_far(&self, at: &RowAt) -> (Vec<Candidate>, Rest) {
-        lock(&self.found)
-            .get_mut(&at.board)
-            .and_then(|rows| rows.get_mut(&at.row))
-            .map(|found| (found.art.clone(), std::mem::take(&mut found.rest)))
-            .unwrap_or_default()
-    }
-
-    /// Keeps `more` as well as what was found for a row, which was `shown`. Says how
-    /// the board shows them all, and where the new ones begin.
-    fn keep_more(&self, at: &RowAt, shown: &[Candidate], more: Vec<Candidate>, rest: Rest) -> (Vec<FoundArt>, usize) {
-        let mut found = lock(&self.found);
-        // Its deck may have been deleted.
-        let Some(found) = found.get_mut(&at.board).and_then(|rows| rows.get_mut(&at.row)) else {
-            return (Vec::new(), 0);
-        };
-        let from = found.art.len();
-        find::add(&mut found.art, more);
-        // Another search may have put others in their place, and those that were
-        // there are to be found again.
-        if found.art.first().map(|art| art.id) == shown.first().map(|art| art.id) {
-            found.rest = rest;
-        }
-        (found.art.iter().map(FoundArt::from).collect(), from)
     }
 
     /// Notes that the user is looking for the row `at` by hand.
@@ -140,9 +88,7 @@ impl Themed {
     /// The picture named `id` that was found for a row.
     fn found(&self, at: &RowAt, id: u32) -> CommandResult<Candidate> {
         lock(&self.found)
-            .get(&at.board)
-            .and_then(|rows| rows.get(&at.row))
-            .and_then(|found| found.art.iter().find(|art| art.id == id))
+            .get(&at.board, at.row, id)
             .cloned()
             .ok_or_else(|| NOT_KEPT.to_owned())
     }
@@ -394,7 +340,7 @@ pub async fn delete_board(state: State<'_, AppState>, id: String) -> CommandResu
         searching.cancel.cancel();
     }
     drop(searching);
-    lock(&state.themed.found).remove(&id);
+    lock(&state.themed.found).forget(&id);
     Ok(())
 }
 
@@ -493,7 +439,7 @@ pub async fn find_themed_art(
     let at = RowAt { board, row };
     let mut board = state.themed.load(&at.board)?;
     let name = name_of(row_mut(&mut board, &at)?);
-    let url = search_url(site, &wish, &board.theme).ok_or("Say what to look for first.")?;
+    let url = search_url(site, &wish, &board.theme, settings.allow_nsfw).ok_or("Say what to look for first.")?;
     let title = format!("Find art for {name} on {}", site.name());
     look_in_window(
         &app,
@@ -543,7 +489,8 @@ pub fn search_board_art(
         .map(|(at, _)| at)
         .collect();
     let wanting = rows.clone();
-    let cancel = CancellationToken::new();
+    let allowed = lock(&state.themed.found).allow(settings.allow_nsfw);
+    let cancel = allowed.over.clone();
     let search = DeckSearch {
         board: board.id.clone(),
         cancel: cancel.clone(),
@@ -555,7 +502,8 @@ pub fn search_board_art(
     let dir = finder::found_art_dir(&app).map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
-        let finder = Finder::new(&state.http, board.theme, settings.brave_key.as_deref(), &dir);
+        let finder = Finder::new(&state.http, board.theme, settings.brave_key.as_deref(), &dir)
+            .allowing_nsfw(settings.allow_nsfw);
         let at = |row| RowAt {
             board: board.id.clone(),
             row,
@@ -566,11 +514,9 @@ pub fn search_board_art(
                 return;
             }
             let art = art.filter(|_| !state.themed.is_by_hand(&at(row)));
+            let art = art.and_then(|art| lock(&state.themed.found).replace(&board.id, row, art, &allowed));
             let _ = on_event.send(match art {
-                Some(art) => SearchEvent::Found {
-                    row,
-                    art: state.themed.keep_found(at(row), art),
-                },
+                Some(art) => SearchEvent::Found { row, art },
                 None => SearchEvent::Skipped { row },
             });
         };
@@ -590,8 +536,16 @@ pub fn stop_board_search(state: State<AppState>) {
     lock(&state.themed.searching).cancel.cancel();
 }
 
+/// Forgets every picture found while what isn't safe for work was allowed, and
+/// stops what's still looking for them. What was picked stays.
+#[tauri::command]
+pub fn turn_safe_search_on(state: State<AppState>) {
+    lock(&state.themed.found).turn_safe_search_on();
+}
+
 /// Looks for one row's art: `wish`, on the sites that let an app ask. With `more`,
-/// for what it hasn't found yet, to show as well.
+/// for what it hasn't found yet, to show as well. Answers with nothing if Safe
+/// Search was turned on while it looked without it.
 #[tauri::command]
 pub async fn search_row_art(
     app: AppHandle,
@@ -601,7 +555,7 @@ pub async fn search_row_art(
     wish: String,
     more: bool,
     settings: Settings,
-) -> CommandResult<RowArt> {
+) -> CommandResult<Option<RowArt>> {
     let at = RowAt { board, row };
     let mut board = state.themed.load(&at.board)?;
     let row = row_mut(&mut board, &at)?.clone();
@@ -609,27 +563,38 @@ pub async fn search_row_art(
         return Err("Say what to look for first.".into());
     }
     let dir = finder::found_art_dir(&app).map_err(|e| e.to_string())?;
-    let finder = Finder::new(&state.http, board.theme, settings.brave_key.as_deref(), &dir);
+    let finder =
+        Finder::new(&state.http, board.theme, settings.brave_key.as_deref(), &dir).allowing_nsfw(settings.allow_nsfw);
     state.themed.look_by_hand(&at);
-    let (art, from, ended) = if more {
-        let (shown, mut rest) = state.themed.found_so_far(&at);
-        let more = finder.find_more(&row, &wish, &shown, &mut rest).await;
+    let search = lock(&state.themed.found).allow(settings.allow_nsfw);
+    let found = if more {
+        let (shown, mut rest) = lock(&state.themed.found).so_far(&at.board, at.row, &search);
+        let more = tokio::select! {
+            () = search.over.cancelled() => return Ok(None),
+            more = finder.find_more(&row, &wish, &shown, &mut rest) => more,
+        };
         state.themed.look_by_hand(&at);
         let ended = rest.has_ended();
-        let (art, from) = state.themed.keep_more(&at, &shown, more, rest);
-        (art, from, ended)
+        lock(&state.themed.found)
+            .extend(&at.board, at.row, &shown, more, rest, &search)
+            .map(|(art, from)| (art, from, ended))
     } else {
-        let art = finder.find(&row, Some(&wish)).await;
+        let art = tokio::select! {
+            () = search.over.cancelled() => return Ok(None),
+            art = finder.find(&row, Some(&wish)) => art,
+        };
         // Again, for a search of the board that began meanwhile.
         state.themed.look_by_hand(&at);
-        (state.themed.keep_found(at, art), 0, false)
+        lock(&state.themed.found)
+            .replace(&at.board, at.row, art, &search)
+            .map(|art| (art, 0, false))
     };
-    Ok(RowArt {
+    Ok(found.map(|(art, from, ended)| RowArt {
         art,
         from: u32::try_from(from).unwrap_or(u32::MAX),
         ended,
         trouble: finder.trouble(),
-    })
+    }))
 }
 
 /// Downloads the picture `id` that was found for a row, for the user to see it

@@ -220,14 +220,59 @@ export async function setKind(at: number, words: string, kind: WishKind | null) 
   });
 }
 
-/** Keeps the pictures found for row `at` of deck `board`, as it was when they were looked for. */
-function keepFound({ id, rows, theme }: Board, at: number, art: FoundArt[]) {
+/** Keeps the pictures found for row `at` of deck `board`, as it was when they were looked for.
+ * Whether it did: not if Safe Search was turned on while they were on their way. */
+function keepFound({ id, rows, theme }: Board, at: number, art: FoundArt[]): boolean {
+  if (!useSettings.getState().settings?.allowNsfw && art.some(({ nsfw }) => nsfw)) {
+    // They took the place of what was there, on the Rust side.
+    useThemed.setState(({ found }) => {
+      const { [at]: _, ...others } = found[id] ?? {};
+      return { found: { ...found, [id]: others } };
+    });
+    return false;
+  }
   const row = rows[at];
   const shape = row ? shapeFor(row, theme) : null;
   useThemed.setState(({ found, foundShapes }) => ({
     found: { ...found, [id]: { ...found[id], [at]: art } },
     foundShapes: { ...foundShapes, [id]: { ...foundShapes[id], [at]: shape } },
   }));
+  return true;
+}
+
+/** Turns Safe Search off, or back on: then what was found without it goes, and what's still
+ * looking without it stops. What was picked stays. */
+export async function allowNsfw(allow: boolean) {
+  useSettings.getState().update({ allowNsfw: allow });
+  if (allow) return;
+  let removed = 0;
+  const { found, search } = useThemed.getState();
+  const kept: typeof found = {};
+  for (const [board, rows] of Object.entries(found)) {
+    const left: Record<number, FoundArt[]> = {};
+    for (const [at, art] of Object.entries(rows)) {
+      const safe = art.filter(({ nsfw }) => !nsfw);
+      removed += art.length - safe.length;
+      // A row with none left hasn't been looked for, rather than has nothing.
+      if (safe.length === art.length) left[Number(at)] = art;
+      else if (safe.length > 0) left[Number(at)] = safe;
+    }
+    kept[board] = left;
+  }
+  if (removed > 0) useThemed.setState({ found: kept, added: null });
+  if (removed > 0 || search) {
+    showInfo("Safe Search is on", {
+      description:
+        removed > 0
+          ? "The pictures found without it were removed. Search again for others."
+          : "Any search without it has stopped.",
+    });
+  }
+  try {
+    await api.turnSafeSearchOn();
+  } catch (error) {
+    showError("Couldn't stop the searches without Safe Search", error);
+  }
 }
 
 function showTrouble(trouble: SiteTrouble[]) {
@@ -283,20 +328,22 @@ export async function stopSearch() {
  * what's found is shown after what was. */
 export async function searchRow(at: number, wish: string, more = false) {
   const { board } = useThemed.getState();
-  const { settings } = useSettings.getState();
   const row = board?.rows[at];
   const words = wish.trim();
-  if (!board || !row || !settings || !words) return;
+  if (!board || !row || !words) return;
   await rememberWish(row, at, words);
+  // As they are now that it's searched for.
+  const { settings } = useSettings.getState();
+  if (!settings) return;
   try {
-    const { art, from, ended, trouble } = await api.searchRowArt(
-      board.id,
-      at,
-      words,
-      more,
-      settings,
-    );
-    keepFound(board, at, art);
+    const answer = await api.searchRowArt(board.id, at, words, more, settings);
+    if (!answer || !keepFound(board, at, answer.art)) {
+      showInfo("Safe Search stopped a search", {
+        description: "It was looking without Safe Search. Search again with it on.",
+      });
+      return;
+    }
+    const { art, from, ended, trouble } = answer;
     if (more && art.length > from) {
       useThemed.setState({ added: { board: board.id, row: at, from } });
     } else if (more && trouble.length === 0) {
@@ -364,11 +411,13 @@ export async function openFound(at: number, id: number) {
 /** Looks for `wish` on `site`, in the finder window, to be the art of row `at`. */
 export async function findThemedArt(at: number, wish: string, site: ThemedSite) {
   const { board } = useThemed.getState();
-  const { settings } = useSettings.getState();
   const row = board?.rows[at];
   const words = wish.trim();
-  if (!board || !row || !settings || !words) return;
+  if (!board || !row || !words) return;
   await rememberWish(row, at, words);
+  // As they are now that it's searched for.
+  const { settings } = useSettings.getState();
+  if (!settings) return;
   try {
     await api.findThemedArt(board.id, at, words, site, settings, onThemedArt);
   } catch (error) {

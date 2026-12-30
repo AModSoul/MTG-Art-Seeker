@@ -49,6 +49,8 @@ pub struct Endpoints {
     pub secret_lair_list: String,
     /// Danbooru's all-ages site, whose API is Danbooru's.
     pub danbooru: String,
+    /// The whole of Danbooru, for a user who allows what isn't safe for work.
+    pub danbooru_nsfw: String,
     pub safebooru: String,
     pub wallhaven: String,
     /// DeviantArt's feeds.
@@ -71,6 +73,7 @@ impl Default for Endpoints {
             secret_lair_images: "https://cdn-prod.scalefast.com".into(),
             secret_lair_list: "https://raw.githubusercontent.com/AModSoul/MTG-Art-Seeker/data/secret-lair.json".into(),
             danbooru: "https://safebooru.donmai.us".into(),
+            danbooru_nsfw: "https://danbooru.donmai.us".into(),
             safebooru: "https://safebooru.org".into(),
             wallhaven: "https://wallhaven.cc".into(),
             deviantart: "https://backend.deviantart.com".into(),

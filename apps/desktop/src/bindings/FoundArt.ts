@@ -42,6 +42,10 @@ export type FoundArt = {
    */
   maybeGenerated: boolean;
   /**
+   * Whether the search that found it could find what isn't safe for work.
+   */
+  nsfw: boolean;
+  /**
    * The year it was posted.
    */
   year: number | null;

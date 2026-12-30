@@ -343,6 +343,56 @@ export const ChosenCardAnvilGone: Story = {
   },
 };
 
+/** Safe Search is on until the user says they understand what turning it off means. */
+export const AllowsNsfw: Story = {
+  play: async ({ canvas }) => {
+    await openDrawer(canvas);
+    const decks = section("Themed decks");
+    const nsfw = decks.getByRole("checkbox", { name: "Allow NSFW" });
+    await expect(decks.getByText("Safe Search")).toBeInTheDocument();
+    await expect(nsfw).not.toBeChecked();
+    await userEvent.click(nsfw);
+    const dialog = within(await screen.findByRole("alertdialog"));
+    await waitFor(() => expect(dialog.getByText("You may see adult content")).toBeVisible());
+    await expect(screen.getByRole("alertdialog")).toHaveAccessibleDescription(/nudity/);
+    await expect(dialog.getByRole("button", { name: "Allow NSFW" })).toBeDisabled();
+
+    // Backing out leaves it on, and the settings open, and it's asked anew the next time.
+    await userEvent.click(dialog.getByRole("checkbox"));
+    await userEvent.click(dialog.getByRole("button", { name: "Keep Safe Search on" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await expect(nsfw).not.toBeChecked();
+    await userEvent.click(nsfw);
+    await screen.findByRole("alertdialog");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await expect(screen.getByRole("dialog", { name: "Settings" })).toBeVisible();
+    await expect(nsfw).not.toBeChecked();
+    // As long as a change takes to be saved, and more.
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await expect(api.saveSettings).not.toHaveBeenCalled();
+
+    await userEvent.click(nsfw);
+    const again = within(await screen.findByRole("alertdialog"));
+    const allow = again.getByRole("button", { name: "Allow NSFW" });
+    await expect(allow).toBeDisabled();
+    await userEvent.click(again.getByRole("checkbox", { name: /^I'm 18 or older/ }));
+    await expect(allow).toBeEnabled();
+    await userEvent.click(allow);
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await expect(nsfw).toBeChecked();
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith({ ...defaultSettings, allowNsfw: true }),
+    );
+
+    // Going back needs no asking.
+    await userEvent.click(nsfw);
+    await expect(nsfw).not.toBeChecked();
+    await expect(screen.queryByRole("alertdialog")).toBeNull();
+    await waitFor(() => expect(api.saveSettings).toHaveBeenLastCalledWith(defaultSettings));
+  },
+};
+
 /** The user's own key for a web search, which can be taken out again. */
 export const BraveKey: Story = {
   play: async ({ canvas }) => {

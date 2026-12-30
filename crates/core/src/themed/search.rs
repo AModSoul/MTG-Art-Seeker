@@ -21,7 +21,7 @@ pub enum ThemedSite {
     Artstation,
     Deviantart,
     Pixiv,
-    /// Danbooru's all-ages site.
+    /// Danbooru's all-ages site, or the whole of it.
     Danbooru,
     Wallhaven,
 }
@@ -54,9 +54,15 @@ impl ThemedSite {
 /// nothing older is generated.
 const BEFORE_GENERATED: &str = "2022-07-01";
 
+/// Leaves out what sexualises the young, whatever the user allows. Wallhaven's
+/// answers say nothing of what's in a picture, so it can't be told by them.
+pub(super) const NEVER_ON_WALLHAVEN: &str = " -loli -shota";
+
 /// Where to open `site` to look for `wish`, something from `theme`. `None`
-/// when there's nothing to look for.
-pub fn search_url(site: ThemedSite, wish: &str, theme: &Theme) -> Option<Url> {
+/// when there's nothing to look for. Unless `nsfw`, for what's safe for work, on
+/// the sites whose address can say so: ArtStation and DeviantArt go by the user's
+/// own settings there.
+pub fn search_url(site: ThemedSite, wish: &str, theme: &Theme, nsfw: bool) -> Option<Url> {
     let wish = wish.trim();
     if wish.is_empty() {
         return None;
@@ -69,12 +75,17 @@ pub fn search_url(site: ThemedSite, wish: &str, theme: &Theme) -> Option<Url> {
         url
     };
     const GOOGLE: &str = "https://www.google.com/search";
+    let safe = if nsfw { "off" } else { "active" };
     Some(match site {
-        ThemedSite::GoogleImages => with(GOOGLE, &[("udm", "2"), ("q", &format!("{words} art{without}"))]),
+        ThemedSite::GoogleImages => with(
+            GOOGLE,
+            &[("udm", "2"), ("safe", safe), ("q", &format!("{words} art{without}"))],
+        ),
         ThemedSite::GoogleImagesBefore => with(
             GOOGLE,
             &[
                 ("udm", "2"),
+                ("safe", safe),
                 ("q", &format!("{words} art before:{BEFORE_GENERATED}{without}")),
             ],
         ),
@@ -85,7 +96,12 @@ pub fn search_url(site: ThemedSite, wish: &str, theme: &Theme) -> Option<Url> {
         ThemedSite::Deviantart => with("https://www.deviantart.com/search", &[("q", &words)]),
         ThemedSite::Pixiv => {
             let mut url = Url::parse("https://www.pixiv.net/tags").expect("a valid URL");
-            url.path_segments_mut().expect("an http URL").push(&words);
+            url.path_segments_mut()
+                .expect("an http URL")
+                .extend([words.as_str(), "artworks"]);
+            if !nsfw {
+                url.query_pairs_mut().append_pair("mode", "safe");
+            }
             url
         }
         // Two tags are all a visitor can search for. The theme is worth more
@@ -98,18 +114,23 @@ pub fn search_url(site: ThemedSite, wish: &str, theme: &Theme) -> Option<Url> {
                 theme => format!("*{theme}*"),
             };
             with(
-                "https://safebooru.donmai.us/posts",
+                if nsfw {
+                    "https://danbooru.donmai.us/posts"
+                } else {
+                    "https://safebooru.donmai.us/posts"
+                },
                 &[("tags", &format!("*{}* {second}", tag(wish)))],
             )
         }
         ThemedSite::Wallhaven => with(
             "https://wallhaven.cc/search",
             &[
-                ("q", &format!("{words}{without}")),
+                ("q", &format!("{words}{without}{NEVER_ON_WALLHAVEN}")),
                 // General and anime, not photos of people.
                 ("categories", "110"),
-                // Only what's fit for work.
-                ("purity", "100"),
+                // Safe for work, nearly so, and not: it shows the last only to those
+                // signed in.
+                ("purity", if nsfw { "111" } else { "100" }),
                 ("sorting", "relevance"),
             ],
         ),
@@ -184,7 +205,7 @@ mod tests {
     }
 
     fn url(site: ThemedSite, wish: &str) -> String {
-        search_url(site, wish, &zelda()).unwrap().into()
+        search_url(site, wish, &zelda(), false).unwrap().into()
     }
 
     #[test]
@@ -192,11 +213,11 @@ mod tests {
         let castle = |site| url(site, "Hyrule Castle");
         assert_eq!(
             castle(ThemedSite::GoogleImages),
-            "https://www.google.com/search?udm=2&q=Hyrule+Castle+zelda+art"
+            "https://www.google.com/search?udm=2&safe=active&q=Hyrule+Castle+zelda+art"
         );
         assert_eq!(
             castle(ThemedSite::GoogleImagesBefore),
-            "https://www.google.com/search?udm=2&q=Hyrule+Castle+zelda+art+before%3A2022-07-01"
+            "https://www.google.com/search?udm=2&safe=active&q=Hyrule+Castle+zelda+art+before%3A2022-07-01"
         );
         assert_eq!(
             castle(ThemedSite::Artstation),
@@ -208,7 +229,7 @@ mod tests {
         );
         assert_eq!(
             castle(ThemedSite::Pixiv),
-            "https://www.pixiv.net/tags/Hyrule%20Castle%20zelda"
+            "https://www.pixiv.net/tags/Hyrule%20Castle%20zelda/artworks?mode=safe"
         );
         assert_eq!(
             castle(ThemedSite::Danbooru),
@@ -216,8 +237,29 @@ mod tests {
         );
         assert_eq!(
             castle(ThemedSite::Wallhaven),
-            "https://wallhaven.cc/search?q=Hyrule+Castle+zelda&categories=110&purity=100&sorting=relevance"
+            "https://wallhaven.cc/search?q=Hyrule+Castle+zelda+-loli+-shota&categories=110&purity=100&sorting=relevance"
         );
+    }
+
+    #[test]
+    fn looks_past_what_is_safe_only_when_allowed() {
+        let castle = |site| String::from(search_url(site, "Hyrule Castle", &zelda(), true).unwrap());
+        assert_eq!(
+            castle(ThemedSite::GoogleImages),
+            "https://www.google.com/search?udm=2&safe=off&q=Hyrule+Castle+zelda+art"
+        );
+        assert_eq!(
+            castle(ThemedSite::Pixiv),
+            "https://www.pixiv.net/tags/Hyrule%20Castle%20zelda/artworks"
+        );
+        assert_eq!(
+            castle(ThemedSite::Danbooru),
+            "https://danbooru.donmai.us/posts?tags=*hyrule_castle*+*zelda*"
+        );
+        assert!(castle(ThemedSite::Wallhaven).contains("&purity=111&"));
+        for site in ThemedSite::ALL {
+            assert!(is_search(&castle(site)), "{}", site.name());
+        }
     }
 
     #[test]
@@ -228,7 +270,7 @@ mod tests {
         );
         assert_eq!(
             url(ThemedSite::Pixiv, "a/../b"),
-            "https://www.pixiv.net/tags/a%2F..%2Fb%20zelda"
+            "https://www.pixiv.net/tags/a%2F..%2Fb%20zelda/artworks?mode=safe"
         );
     }
 
@@ -246,7 +288,7 @@ mod tests {
 
     #[test]
     fn leaves_out_generated_art_on_danbooru_without_a_theme() {
-        let url = search_url(ThemedSite::Danbooru, "Link", &Theme::default()).unwrap();
+        let url = search_url(ThemedSite::Danbooru, "Link", &Theme::default(), false).unwrap();
         assert_eq!(url.query(), Some("tags=*link*+-ai-generated"));
     }
 
@@ -285,18 +327,21 @@ mod tests {
             ..zelda()
         };
         let query = |site| {
-            let url = search_url(site, "Link", &theme).unwrap();
+            let url = search_url(site, "Link", &theme, false).unwrap();
             let (_, words) = url.query_pairs().find(|(name, _)| name == "q").unwrap();
             words.into_owned()
         };
         assert_eq!(query(ThemedSite::GoogleImages), r#"Link zelda art -chibi -"fan game""#);
-        assert_eq!(query(ThemedSite::Wallhaven), r#"Link zelda -chibi -"fan game""#);
+        assert_eq!(
+            query(ThemedSite::Wallhaven),
+            r#"Link zelda -chibi -"fan game" -loli -shota"#
+        );
     }
 
     #[test]
     fn looks_for_nothing_without_a_wish() {
         for site in ThemedSite::ALL {
-            assert_eq!(search_url(site, " ", &zelda()), None);
+            assert_eq!(search_url(site, " ", &zelda(), false), None);
         }
     }
 }

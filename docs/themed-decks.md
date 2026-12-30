@@ -124,12 +124,14 @@ Each row can open the **finder window** on a search for its wish. The core build
 
 | Site          | How it's searched                                                                                                                                                                       |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Google Images | The wish and theme. Can be limited to pages from before July 2022                                                                                                                       |
+| Google Images | The wish and theme, with its SafeSearch on. Can be limited to pages from before July 2022                                                                                               |
 | ArtStation    | Artwork search. By hand only: its terms don't allow automated searching                                                                                                                 |
 | DeviantArt    | Its search. Many recent results are generated                                                                                                                                           |
-| Pixiv         | Its tag search. Needs a login for most of it. By hand only                                                                                                                              |
+| Pixiv         | Its tag search, all-ages only. Needs a login for most of it. By hand only                                                                                                               |
 | Danbooru      | Its all-ages site, `safebooru.donmai.us`, by the wish's tag and the theme's. A visitor gets two tags, so generated art can't be left out as well; it was 66 of 43,517 pictures of Zelda |
 | Wallhaven     | Its search, all-ages only. Large images; the artist is often missing                                                                                                                    |
+
+These are with Safe Search on; see [Safe Search](#safe-search).
 
 Saving works as it does now: save an image in the window, or choose **Find the art on this page**.
 
@@ -221,10 +223,34 @@ picture's size, its small picture's is used. There are two ways to choose by sha
 | Wikis         | The files that show the wish, artwork first. Any that runs MediaWiki; Fandom's, by the theme's name, if none is given    | Its size. Marked **Official**, if it's filed as artwork     |
 | Danbooru      | The wish's and the theme's tags; with too few, what the artist called it. Its all-ages site                              | Its artist, their page, its size, and whether it's official |
 | Wallhaven     | The words, at least 1000 × 700, all-ages. It takes no generated art                                                      | Its size, and sometimes the artist's page                   |
-| Bluesky       | The words and `fanart`. Posts that warn of what they show, or don't name the wish, are left out                          | The poster, the post and its size                           |
+| Bluesky       | The words and `fanart`, only with Safe Search off. Posts that don't name the wish are left out                           | The poster, the post and its size                           |
 | Safebooru.org | The wish's tag, liked most first. The theme's tag is looked for in what comes back                                       | The artist's page and its size                              |
 | DeviantArt    | The words, through its public feed: about 1,000 pixels, so the page is worth a look. Only for rows the others can't fill | Its artist and page                                         |
 | The web       | Brave's image search, with the user's own key, only for a row nothing usable was found for                               | The page it's on                                            |
+
+### Safe Search
+
+It's on until the user turns it off, which they're warned about and have to confirm. It's one of the
+app's settings (`allowNsfw`), not the deck's, so a wish list can't turn it off.
+
+| Site          | On                                                                                | Off                                                                    |
+| ------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Danbooru      | Its all-ages site, rated general, without swimsuits or underwear                  | All of Danbooru                                                        |
+| Safebooru.org | The same, by its own ratings                                                      | All of it                                                              |
+| Wallhaven     | Safe for work                                                                     | Its "sketchy" too. The rest needs a key, or signing in on its own site |
+| DeviantArt    | What it rates as not for adults only                                              | Anything it doesn't blur                                               |
+| Bluesky       | Not asked: only a poster, or a moderator after the fact, says what isn't safe     | Asked. Posts whose author hides them from visitors are left out        |
+| The web       | Brave's strict filter                                                             | No filter                                                              |
+| Wikis         | As they are                                                                       | The same                                                               |
+| By hand       | Google's SafeSearch, Pixiv's all-ages search, and Danbooru and Wallhaven as above | No filter. ArtStation and DeviantArt always go by the user's account   |
+
+- **It goes by what each site says.** The app doesn't look at the pictures, so one that's rated
+  wrongly gets through.
+- **What's labelled as sexualising the young is left out of every search the app makes**, on or off, and so is any
+  picture whose tags or words speak of a child, unless it's rated for everyone. Wallhaven doesn't say
+  what's in a picture, so its search is asked to leave those out.
+- **Turning it back on** stops the searches still going without it, and removes what they and others
+  found (`find::kept`). What was picked stays.
 
 ArtStation and Pixiv are by hand only, and Reddit is skipped, since access to it is closing.
 
@@ -266,6 +292,7 @@ events did badly, so the finder window still matters.
 **3. More places**
 
 - [x] Bluesky, and a theme's official art from any wiki
+- [x] Safe Search, on unless the user turns it off
 
 **4. The hard cards**
 

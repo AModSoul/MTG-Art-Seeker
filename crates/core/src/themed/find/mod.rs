@@ -7,6 +7,7 @@
 //! finder window ([`super::search`]). What's found is kept only while the app
 //! runs, as Brave's terms want of its results.
 
+pub mod kept;
 mod sites;
 mod thumb;
 mod wiki;
@@ -16,12 +17,13 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU32, Ordering},
-        Arc, Mutex, MutexGuard,
+        Arc, LazyLock, Mutex, MutexGuard,
     },
     time::{Duration, SystemTime},
 };
 
 use futures::{future::join_all, stream, StreamExt};
+use regex::Regex;
 use reqwest::Url;
 use serde::Serialize;
 use tokio::sync::{OnceCell, Semaphore};
@@ -82,6 +84,12 @@ impl FoundSite {
         Self::Safebooru,
     ];
 
+    /// Whether it rates its pictures well enough to be asked for only what's safe
+    /// for work.
+    fn is_rated(self) -> bool {
+        self != Self::Bluesky
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Wiki => "Wiki",
@@ -118,6 +126,10 @@ pub struct Candidate {
     official: bool,
     larger_on_page: bool,
     maybe_generated: bool,
+    /// Whether the search that found it could find what isn't safe for work.
+    nsfw: bool,
+    /// Whether nobody says it's for everyone, or someone says it isn't.
+    maybe_adult: bool,
     year: Option<u16>,
     /// Everything it's called or tagged, for [`Theme::leave_out`].
     words: String,
@@ -154,6 +166,8 @@ pub struct FoundArt {
     /// Whether it's from where, and when, many pictures are generated: a reason
     /// to look at its page, and no more than that.
     pub maybe_generated: bool,
+    /// Whether the search that found it could find what isn't safe for work.
+    pub nsfw: bool,
     /// The year it was posted.
     pub year: Option<u16>,
     pub has_page: bool,
@@ -177,6 +191,7 @@ impl From<&Candidate> for FoundArt {
             official: found.official,
             larger_on_page: found.larger_on_page,
             maybe_generated: found.maybe_generated,
+            nsfw: found.nsfw,
             year: found.year,
             has_page: found.page.is_some(),
         }
@@ -239,6 +254,27 @@ pub enum SearchEvent {
     Finished { trouble: Vec<SiteTrouble> },
 }
 
+/// Words for pictures that sexualise the young, which are never shown, whatever the
+/// user allows.
+const NEVER: [&str; 4] = ["loli", "lolicon", "shotacon", "toddlercon"];
+/// Words for the young, and more for the same that also mean something else (Shota is
+/// a name). They're never shown of a picture that isn't known to be for everyone.
+const YOUNG: [&str; 13] = [
+    "shota",
+    "underage",
+    "minor",
+    "minors",
+    "young",
+    "child",
+    "children",
+    "kid",
+    "kids",
+    "toddler",
+    "baby",
+    "preteen",
+    "schoolgirl",
+];
+
 /// Numbers candidates for the whole session.
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
@@ -282,6 +318,8 @@ impl Candidate {
             official: false,
             larger_on_page: false,
             maybe_generated: false,
+            nsfw: false,
+            maybe_adult: false,
             year: None,
             words: String::new(),
             md5: None,
@@ -316,14 +354,23 @@ impl Candidate {
 
     fn is_usable(&self, theme: &Theme) -> bool {
         let words = format!(" {} ", fold(&format!("{} {}", self.title, self.words)));
+        let has = |word: &str| words.contains(&format!(" {word} "));
         is_web_url(&self.image)
             && is_web_url(&self.thumb)
             && self.size.map_or(true, |size| PrintSize::of(size).dpi >= LEAST_DPI)
             && self.fits(theme)
-            && !theme
-                .left_out()
-                .map(fold)
-                .any(|word| !word.is_empty() && words.contains(&format!(" {word} ")))
+            && !NEVER.into_iter().any(has)
+            && !(self.maybe_adult && (YOUNG.into_iter().any(has) || self.is_young_in_japanese()))
+            && !theme.left_out().map(fold).any(|word| !word.is_empty() && has(&word))
+    }
+
+    /// [`YOUNG`] in Japanese, which has no spaces. The first two are also in other
+    /// words written in katakana, such as Gloria and Florida.
+    fn is_young_in_japanese(&self) -> bool {
+        static YOUNG: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new("(^|[^ァ-ヶー])(ロリ|ショタ)(コン|[^ァ-ヶー]|$)|幼女|子供").expect("a valid pattern")
+        });
+        YOUNG.is_match(&self.title) || YOUNG.is_match(&self.words)
     }
 
     /// Whether it's certain to be the same picture as `other`.
@@ -394,6 +441,8 @@ pub struct Finder<'a> {
     theme: Theme,
     /// The user's key for Brave's search.
     web_key: Option<String>,
+    /// Whether what isn't safe for work may be found.
+    nsfw: bool,
     /// Where the small pictures go.
     dir: PathBuf,
     /// Those that answer, and whether any didn't.
@@ -415,11 +464,28 @@ impl<'a> Finder<'a> {
             http,
             theme,
             web_key: web_key.map(str::trim).filter(|key| !key.is_empty()).map(str::to_owned),
+            nsfw: false,
             dir: dir.to_owned(),
             wikis: OnceCell::new(),
             troubles: Mutex::default(),
             fetching: Semaphore::new(THUMBS_AT_ONCE),
         }
+    }
+
+    /// Lets what isn't safe for work be found too, if `allow`.
+    #[must_use]
+    pub fn allowing_nsfw(mut self, allow: bool) -> Self {
+        self.nsfw = allow;
+        self
+    }
+
+    /// Those of `sites` that may be asked.
+    fn allowed(&self, sites: &[FoundSite]) -> Vec<FoundSite> {
+        sites
+            .iter()
+            .copied()
+            .filter(|site| self.nsfw || site.is_rated())
+            .collect()
     }
 
     /// Looks for each of `rows`, by its place on the board, and hands on what was
@@ -455,11 +521,11 @@ impl<'a> Finder<'a> {
             Some(wish) => vec![(wish, kind_of(row, wish))],
             None => names_of(row),
         };
-        let sites: &[FoundSite] = if wish.is_some() {
+        let sites = self.allowed(if wish.is_some() {
             &FoundSite::ALL
         } else {
             &FoundSite::FIRST
-        };
+        });
         let theme = &self.theme_for(row);
         let mut found: Vec<Candidate> = Vec::new();
         for (wish, kind) in &names {
@@ -468,6 +534,7 @@ impl<'a> Finder<'a> {
                 kind: *kind,
                 theme,
                 more: None,
+                nsfw: self.nsfw,
             };
             let lists = join_all(sites.iter().map(|&site| self.ask(site, &query))).await;
             found = self.show(theme, found, in_turns(lists)).await;
@@ -481,6 +548,7 @@ impl<'a> Finder<'a> {
                 kind: *kind,
                 theme,
                 more: None,
+                nsfw: self.nsfw,
             };
             if !has_enough(&found) && !sites.contains(&FoundSite::Deviantart) {
                 let more = self.ask(FoundSite::Deviantart, &query).await;
@@ -503,7 +571,7 @@ impl<'a> Finder<'a> {
     pub async fn find_more(&self, row: &BoardRow, wish: &str, shown: &[Candidate], rest: &mut Rest) -> Vec<Candidate> {
         let kind = kind_of(row, wish);
         let theme = &self.theme_for(row);
-        let of = (wish.trim().to_lowercase(), kind, theme.clone());
+        let of = (wish.trim().to_lowercase(), kind, theme.clone(), self.nsfw);
         if rest.of.as_ref() != Some(&of) {
             *rest = Rest {
                 of: Some(of),
@@ -515,12 +583,16 @@ impl<'a> Finder<'a> {
             kind,
             theme,
             more: None,
+            nsfw: self.nsfw,
         };
         let is_new = |art: &Candidate| !shown.iter().any(|other| other.is_as_good(art));
         let mut more = Vec::new();
         for _ in 0..ROUNDS {
-            let asked = FoundSite::ALL.map(|site| (site, rest.sites.remove(&site).unwrap_or_default()));
-            let asked = asked.map(|(site, left)| self.next(site, query, shown, left));
+            let asked: Vec<_> = self
+                .allowed(&FoundSite::ALL)
+                .into_iter()
+                .map(|site| self.next(site, query, shown, rest.sites.remove(&site).unwrap_or_default()))
+                .collect();
             let mut lists = Vec::new();
             for (site, next, left) in join_all(asked).await {
                 rest.sites.insert(site, left);
@@ -642,6 +714,7 @@ impl<'a> Finder<'a> {
             Ok(mut found) => {
                 found.retain(|art| art.is_usable(query.theme));
                 for art in &mut found {
+                    art.nsfw = self.nsfw;
                     if art.artist.is_empty() {
                         art.artist = art.page.as_deref().and_then(artist_from_page).unwrap_or_default();
                     }
@@ -742,8 +815,9 @@ impl<'a> Finder<'a> {
 /// What a search for more of one wish's art has yet to show.
 #[derive(Debug, Default)]
 pub struct Rest {
-    /// The wish, what kind of thing it is, and how it was looked for.
-    of: Option<(String, Option<WishKind>, Theme)>,
+    /// The wish, what kind of thing it is, and how it was looked for: the last is
+    /// whether what isn't safe for work could be found.
+    of: Option<(String, Option<WishKind>, Theme, bool)>,
     sites: HashMap<FoundSite, SiteRest>,
 }
 

@@ -71,6 +71,7 @@ impl Servers {
                 secret_lair_images: self.cdn.uri(),
                 secret_lair_list: format!("{}/secret-lair.json", self.cdn.uri()),
                 danbooru: format!("{}/danbooru", self.cdn.uri()),
+                danbooru_nsfw: format!("{}/danbooru-nsfw", self.cdn.uri()),
                 safebooru: format!("{}/safebooru", self.cdn.uri()),
                 wallhaven: format!("{}/wallhaven", self.cdn.uri()),
                 deviantart: format!("{}/deviantart", self.cdn.uri()),
@@ -3223,30 +3224,12 @@ async fn finds_themed_art_on_every_site_that_answers() {
         .mount(&wallhaven)
         .await;
     answer(cdn, "/deviantart/rss.xml", "<rss></rss>").await;
-    // The second again by its looks alone, on a post that names it; and one that doesn't.
-    let bluesky = |key: &str, text: &str, small: &str, labels: Value| {
-        json!({
-            "uri": format!("at://did:plc:a/app.bsky.feed.post/{key}"),
-            "author": { "handle": "joan.example", "labels": [] }, "record": { "text": text },
-            "embed": { "images": [{
-                "thumb": at(small), "fullsize": at("/full/sky"), "alt": "",
-                "aspectRatio": { "width": 2512, "height": 1839 },
-            }] },
-            "labels": labels, "indexedAt": "2024-01-01T00:00:00Z",
-        })
-    };
-    answer(
-        cdn,
-        "/bluesky/xrpc/app.bsky.feed.searchPosts",
-        json!({ "posts": [
-            bluesky("a", "The Triforce, in relief", "/small/2", json!([])),
-            bluesky("b", "Good morning", "/small/4", json!([])),
-            bluesky("c", "Triforce", "/small/4", json!([{ "val": "nudity" }])),
-            { "uri": "at://x/y/d", "author": { "handle": "jo.example" }, "record": { "text": "No picture: Triforce" } },
-        ] })
-        .to_string(),
-    )
-    .await;
+    // It doesn't rate what's posted.
+    Mock::given(path("/bluesky/xrpc/app.bsky.feed.searchPosts"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
+        .expect(0)
+        .mount(cdn)
+        .await;
     // The wiki's API is where its second try is.
     Mock::given(path("/api.php"))
         .and(query_param("meta", "siteinfo"))
@@ -3302,9 +3285,8 @@ async fn finds_themed_art_on_every_site_that_answers() {
             (FoundSite::Wiki, "ALttP Triforce".to_owned()),
             // The larger copy, with the smaller one's credit.
             (FoundSite::Safebooru, "triforce".to_owned()),
-            // Danbooru's `relief` again.
-            (FoundSite::Bluesky, "The Triforce, in relief".to_owned()),
             (FoundSite::Wiki, "TWW Triforce".to_owned()),
+            (FoundSite::Danbooru, "relief".to_owned()),
         ]
     );
     let first = FoundArt::from(&found[1]);
@@ -3330,6 +3312,155 @@ async fn finds_themed_art_on_every_site_that_answers() {
     // They go with what they're of.
     drop(results);
     assert_eq!(files(), 0);
+}
+
+/// What isn't safe for work is only looked for when it's allowed, and what
+/// sexualises the young never is shown.
+#[tokio::test]
+async fn finds_what_isnt_safe_for_work_only_if_allowed() {
+    let servers = Servers::start().await;
+    let cdn = &servers.cdn;
+    let at = |path: &str| format!("{}{path}", cdn.uri());
+    for seed in 1..=9 {
+        answer(cdn, &format!("/small/{seed}"), picture(seed)).await;
+    }
+    let post = |id: u32, rating: &str, tags: &str| {
+        json!({
+            "id": id, "rating": rating, "score": 100 - id, "file_url": at(&format!("/full/{id}")), "file_ext": "png",
+            "image_width": 2512, "image_height": 1839, "tag_string": format!("triforce zelda {tags}"),
+            "media_asset": { "variants": [{ "type": "360x360", "url": at(&format!("/small/{id}")) }] },
+        })
+    };
+    let asked = |site: &str, name: &'static str, value: &'static str, body: Value| {
+        Mock::given(path(site.to_owned()))
+            .and(query_param(name, value))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(cdn)
+    };
+    let safe = json!([post(1, "g", "relief"), post(2, "g", "swimsuit")]);
+    asked("/danbooru/posts.json", "tags", "*triforce* *zelda* rating:g", safe).await;
+    let wide = "*triforce* *zelda* rating:g ratio:1.17..2.05";
+    asked("/danbooru/posts.json", "tags", wide, json!([post(6, "g", "relief")])).await;
+    answer(cdn, "/danbooru/posts.json", "[]").await;
+    let all = json!([
+        post(1, "g", "relief"),
+        post(2, "s", "swimsuit"),
+        post(3, "e", "loli"),
+        post(4, "q", "child"),
+        post(8, "g", "child swimsuit"),
+    ]);
+    asked("/danbooru-nsfw/posts.json", "tags", "*triforce* *zelda*", all).await;
+    answer(cdn, "/danbooru-nsfw/posts.json", "[]").await;
+    let wallpaper = |id: u32| {
+        json!({ "data": [{
+            "url": "https://wallhaven.cc/w/a", "dimension_x": 3000, "dimension_y": 2000,
+            "path": at(&format!("/full/{id}")), "thumbs": { "original": at(&format!("/small/{id}")) },
+        }] })
+    };
+    for (purity, id) in [("100", 5), ("110", 6)] {
+        Mock::given(path("/wallhaven/api/v1/search"))
+            .and(query_param("purity", purity))
+            .and(query_param("q", "Triforce zelda -loli -shota"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(wallpaper(id)))
+            .mount(cdn)
+            .await;
+    }
+    let safebooru = "/safebooru/index.php";
+    asked(
+        safebooru,
+        "tags",
+        "triforce* rating:general sort:score:desc -ai-generated",
+        json!([]),
+    )
+    .await;
+    asked(safebooru, "tags", "triforce* sort:score:desc -ai-generated", json!([])).await;
+    // The first again by its looks alone; one that doesn't name it; one said to be
+    // nude; and one whose poster doesn't want visitors to see it.
+    let sky = |id: u32, small: u32, text: &str, label: Option<&str>| {
+        let labels: Vec<Value> = label.iter().map(|val| json!({ "val": val })).collect();
+        json!({
+            "uri": format!("at://a/b/{id}"), "author": { "handle": "joan.example" }, "record": { "text": text },
+            "embed": { "images": [{ "thumb": at(&format!("/small/{small}")), "fullsize": at(&format!("/full/{id}")) }] },
+            "labels": labels,
+        })
+    };
+    Mock::given(path("/bluesky/xrpc/app.bsky.feed.searchPosts"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "posts": [
+            sky(20, 1, "Triforce", None),
+            sky(21, 8, "Good morning", None),
+            sky(7, 7, "Triforce", Some("nudity")),
+            sky(8, 8, "Triforce", Some("!no-unauthenticated")),
+            sky(22, 8, "The Triforce, and a young Link", Some("nudity")),
+            sky(23, 8, "Triforce #ロリ", None),
+            sky(24, 8, "Triforce lolicon", None),
+            sky(9, 9, "Triforce グロリア", None),
+            { "uri": "at://x/y/d", "author": { "handle": "jo.example" }, "record": { "text": "No picture: Triforce" } },
+        ] })))
+        // Once for each wish, and for the best and the newest as more, when it's allowed.
+        .expect(4)
+        .mount(cdn)
+        .await;
+    let web = |id: u32| {
+        json!({ "results": [{
+            "title": "Triforce", "url": "https://jane.example/", "thumbnail": { "src": at(&format!("/small/{id}")) },
+            "properties": { "url": at(&format!("/full/{id}")) },
+        }] })
+    };
+    let brave = "/brave/res/v1/images/search";
+    asked(brave, "safesearch", "strict", web(1)).await;
+    asked(brave, "safesearch", "off", web(2)).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let http = servers.http();
+    let theme = Theme {
+        search: "zelda".into(),
+        wikis: at("/nowhere"),
+        ..Theme::default()
+    };
+    let row = wanting_row(&["Triforce"]);
+    let images = |found: &[Candidate]| {
+        let mut images: Vec<u32> = found
+            .iter()
+            .map(|art| art.image.rsplit('/').next().unwrap().parse().unwrap())
+            .collect();
+        images.sort_unstable();
+        images
+    };
+    let finder = |theme: &Theme, key| Finder::new(&http, theme.clone(), key, dir.path());
+    let found = finder(&theme, None).find(&row, None).await;
+    assert_eq!(images(&found), [1, 5]);
+    assert!(found.iter().all(|art| !FoundArt::from(art).nsfw));
+    let found = finder(&theme, None).allowing_nsfw(true).find(&row, None).await;
+    assert_eq!(images(&found), [1, 2, 6, 7, 9]);
+    assert!(found.iter().all(|art| FoundArt::from(art).nsfw));
+
+    // What's left of one search is no use to the other.
+    let mut rest = find::Rest::default();
+    let more = finder(&theme, None).find_more(&row, "Triforce", &[], &mut rest).await;
+    assert_eq!(images(&more), [1, 5]);
+    let more = finder(&theme, None)
+        .allowing_nsfw(true)
+        .find_more(&row, "Triforce", &[], &mut rest)
+        .await;
+    assert_eq!(images(&more), [1, 2, 6, 7, 9]);
+
+    // A shape is asked for as well as the rating.
+    let wide = Theme {
+        shape: Some(ArtShape::Wide),
+        ..theme.clone()
+    };
+    let found = finder(&wide, None).find(&row, None).await;
+    assert_eq!(images(&found), [5, 6]);
+
+    // The web is only asked for what the others don't have.
+    let row = wanting_row(&["Nayru"]);
+    let find = |nsfw| {
+        let finder = finder(&theme, Some("key")).allowing_nsfw(nsfw);
+        let row = &row;
+        async move { finder.find(row, None).await }
+    };
+    assert_eq!(images(&find(false).await)[..], [1]);
+    assert_eq!(images(&find(true).await)[..], [2]);
 }
 
 #[tokio::test]
@@ -3538,8 +3669,8 @@ async fn finds_more_themed_art() {
                 })
             })
             .collect();
-        Mock::given(path("/danbooru/posts.json"))
-            .and(query_param("tags", "*triforce* *zelda* rating:g"))
+        Mock::given(path("/danbooru-nsfw/posts.json"))
+            .and(query_param("tags", "*triforce* *zelda*"))
             .and(query_param("page", page))
             .respond_with(ResponseTemplate::new(200).set_body_json(posts))
             .expect(times)
@@ -3551,7 +3682,7 @@ async fn finds_more_themed_art() {
     for page in ["3", "4", "5"] {
         danbooru(page, 1..=0, 1).await;
     }
-    answer(cdn, "/danbooru/posts.json", "[]").await;
+    answer(cdn, "/danbooru-nsfw/posts.json", "[]").await;
     answer(cdn, "/deviantart/rss.xml", "").await;
     // The newest are its second page.
     Mock::given(path("/bluesky/xrpc/app.bsky.feed.searchPosts"))
@@ -3581,7 +3712,7 @@ async fn finds_more_themed_art() {
         wikis: at("/nowhere"),
         ..Theme::default()
     };
-    let finder = Finder::new(&http, theme, Some("key"), dir.path());
+    let finder = Finder::new(&http, theme, Some("key"), dir.path()).allowing_nsfw(true);
     let row = wanting_row(&["Triforce"]);
     let names = |found: &[Candidate]| {
         let name = |art: &Candidate| art.image.rsplit('/').next().unwrap().to_owned();
@@ -3705,13 +3836,13 @@ async fn looks_for_one_shape_of_themed_art() {
     let at = |path: &str| format!("{}{path}", cdn.uri());
     answer(cdn, "/small/1", picture(1)).await;
     answer(cdn, "/small/2", picture(2)).await;
-    Mock::given(path("/danbooru/posts.json"))
-        .and(query_param("tags", "*triforce* *zelda* rating:g ratio:0.49..0.85"))
+    Mock::given(path("/danbooru-nsfw/posts.json"))
+        .and(query_param("tags", "*triforce* *zelda* ratio:0.49..0.85"))
         .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
         .expect(1)
         .mount(cdn)
         .await;
-    answer(cdn, "/danbooru/posts.json", "[]").await;
+    answer(cdn, "/danbooru-nsfw/posts.json", "[]").await;
     answer(cdn, "/deviantart/rss.xml", "").await;
     let wallpaper = |width: u32| {
         json!({
@@ -3786,7 +3917,7 @@ async fn looks_for_one_shape_of_themed_art() {
         shape: Some(ArtShape::Tall),
         ..Theme::default()
     };
-    let finder = Finder::new(&http, theme, None, dir.path());
+    let finder = Finder::new(&http, theme, None, dir.path()).allowing_nsfw(true);
     let found = finder.find(&wanting_row(&["Triforce"]), None).await;
     let images: Vec<&str> = found.iter().map(|art| art.image.rsplit('/').next().unwrap()).collect();
     assert_eq!(images, ["wiki5", "2000"]);

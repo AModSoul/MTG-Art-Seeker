@@ -121,7 +121,7 @@ Tower is Hyrule Castle, the palette button in the header opens the themed decks.
 list of your cards and what each should show: cells pasted from a spreadsheet with `Card Name` and
 `Nickname` columns, JSON ([its format](docs/themed-decks.md#json)), or a plain card list, to fill in
 as you go. **Search for all** then looks for each card's art on the theme's wikis, Danbooru's
-all-ages site, Wallhaven, Bluesky and Safebooru.org, and on DeviantArt for what those don't have,
+all-ages site, Wallhaven and Safebooru.org, and on DeviantArt for what those don't have,
 and shows small pictures to choose from. A 100-card deck takes about four minutes. The magnifier
 shows a picture large, and clicking a picture saves it, with its artist and page. Say whether a card
 shows a character, an item, a place or something else, below what to look for, and the search goes
@@ -130,6 +130,13 @@ or tall ones, for full-art cards, choose a shape before a search, in the deck's 
 the menu above the cards after one. For a card nothing suits, change the words and **Search** again, or **Look on a site**:
 Google Images, ArtStation, Pixiv and others open in the app's own window, where you save an image as
 you do a larger copy.
+
+**Safe Search** is on until you switch it to **Allow NSFW**, under **Themed decks** in the settings,
+and confirm it. On, the app asks each art site only for what it rates as safe for work, and doesn't
+ask Bluesky, where nobody rates what's posted. It goes by the sites' own ratings, so a picture that's
+rated wrongly can still get through, and wikis aren't filtered. **Look on a site** asks Google, Pixiv, Danbooru and Wallhaven for the same; ArtStation
+and DeviantArt go by your own settings there. Switching it back removes the pictures found without
+it, but not those you picked.
 
 The deck's search options say which wikis to look in, and what to leave out. The app drops what a
 site or its poster says is generated, and says when a picture was posted, but it can't tell for you:

@@ -82,4 +82,8 @@ export type Settings = {
    * deck's art when no other site has any.
    */
   braveKey?: string;
+  /**
+   * Whether a search for a themed deck's art may show what isn't safe for work.
+   */
+  allowNsfw: boolean;
 };

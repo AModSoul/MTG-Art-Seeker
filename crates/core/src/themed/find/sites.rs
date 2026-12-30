@@ -13,7 +13,7 @@ use crate::{
     text::{decode_entities, fold, strip_tags},
     themed::{
         save::ArtShape,
-        search::{quoted, tag, with_theme},
+        search::{quoted, tag, with_theme, NEVER_ON_WALLHAVEN},
         wishlist::{Theme, WishKind},
     },
     Error, Result,
@@ -29,6 +29,8 @@ pub(super) struct Query<'a> {
     /// Which page of each site's answers to look on for more than its best few,
     /// from 1.
     pub more: Option<u32>,
+    /// Whether what isn't safe for work may be found.
+    pub nsfw: bool,
 }
 
 impl Query<'_> {
@@ -146,7 +148,7 @@ fn is_generators(address: &str) -> bool {
 // --- Danbooru and Safebooru.org -------------------------------------------------
 
 /// Tags of what no card's art should be.
-const NOT_ART: [&str; 25] = [
+const NOT_ART: [&str; 22] = [
     "ai-generated",
     "ai-assisted",
     "comic",
@@ -167,12 +169,31 @@ const NOT_ART: [&str; 25] = [
     "speech_bubble",
     "collage",
     "unfinished",
-    "swimsuit",
-    "bikini",
-    "underwear",
     "lowres",
     "pixel_art",
 ];
+
+/// Tags of what a site can rate as safe that the user may not want to see.
+const SUGGESTIVE: [&str; 3] = ["swimsuit", "bikini", "underwear"];
+
+/// Tags of what sexualises the young, which is never found, whatever the user allows.
+const NEVER: [&str; 3] = ["loli", "shota", "toddlercon"];
+
+/// Tags of the young, as is any that begins `young_`: `young_link`. They're only
+/// found in pictures rated for everyone with nothing suggestive in them.
+const YOUNG: [&str; 5] = ["child", "aged_down", "baby", "toddler", "kindergarten_uniform"];
+
+/// Whether a picture with `tags` is left out of `query`'s answers. `is_general` is
+/// whether the site rates it as for everyone.
+fn is_left_out(tags: &HashSet<&str>, is_general: bool, query: &Query) -> bool {
+    let has_any = |of: &[&str]| of.iter().any(|tag| tags.contains(tag));
+    let is_young = || has_any(&YOUNG) || tags.iter().any(|tag| tag.starts_with("young_"));
+    let is_suggestive = has_any(&SUGGESTIVE);
+    has_any(&NOT_ART)
+        || has_any(&NEVER)
+        || (is_suggestive && !query.nsfw)
+        || ((is_suggestive || !is_general) && is_young())
+}
 
 /// Tags of what makes a poorer card.
 const POORER: [&str; 6] = [
@@ -249,6 +270,9 @@ struct DanbooruPost {
     created_at: String,
     #[serde(default)]
     score: i32,
+    /// `g` is for everyone; `s`, `q` and `e` are less and less so.
+    #[serde(default)]
+    rating: String,
     #[serde(default, deserialize_with = "or_default")]
     source: String,
     pixiv_id: Option<u64>,
@@ -359,8 +383,12 @@ fn has_tag_with(words: &str, tag: &str) -> bool {
 }
 
 async fn danbooru_posts(http: &Http, query: &Query<'_>, tags: &str) -> Result<Vec<(f32, Candidate)>> {
-    let base = &http.endpoints().danbooru;
-    let mut tags = format!("{tags} rating:g");
+    let endpoints = http.endpoints();
+    let (base, mut tags) = if query.nsfw {
+        (&endpoints.danbooru_nsfw, tags.to_owned())
+    } else {
+        (&endpoints.danbooru, format!("{tags} rating:g"))
+    };
     if let Some(shape) = query.theme.shape {
         // Like the rating, it isn't counted as a tag.
         tags += &format!(" ratio:{:.2}..{:.2}", shape.aspects().start(), shape.aspects().end());
@@ -379,7 +407,7 @@ async fn danbooru_posts(http: &Http, query: &Query<'_>, tags: &str) -> Result<Ve
         .into_iter()
         .filter_map(|post| {
             let tags: HashSet<&str> = post.tag_string.split(' ').collect();
-            if NOT_ART.iter().any(|tag| tags.contains(tag)) || !is_picture(&post.file_ext) {
+            if is_left_out(&tags, post.rating == "g", query) || !is_picture(&post.file_ext) {
                 return None;
             }
             // A crowd from every game isn't this deck's.
@@ -440,6 +468,8 @@ struct SafebooruPost {
     created_at: String,
     #[serde(default, deserialize_with = "or_default")]
     score: i32,
+    #[serde(default)]
+    rating: String,
     width: u32,
     height: u32,
     hash: Option<String>,
@@ -477,7 +507,8 @@ pub(super) async fn safebooru(http: &Http, query: &Query<'_>) -> Result<Vec<Cand
 async fn safebooru_posts(http: &Http, query: &Query<'_>, also: &str) -> Result<Vec<(f32, Candidate)>> {
     let base = &http.endpoints().safebooru;
     let wish = tag(query.wish);
-    let tags = format!("{wish}* {also}rating:general sort:score:desc -ai-generated");
+    let rating = if query.nsfw { "" } else { "rating:general " };
+    let tags = format!("{wish}* {also}{rating}sort:score:desc -ai-generated");
     let url = url(
         base,
         "/index.php",
@@ -507,7 +538,7 @@ async fn safebooru_posts(http: &Http, query: &Query<'_>, also: &str) -> Result<V
             let text = decode_entities(&post.tags);
             let tags: HashSet<&str> = text.split_whitespace().collect();
             let extension = post.image.rsplit('.').next().unwrap_or_default().to_lowercase();
-            if NOT_ART.iter().any(|tag| tags.contains(tag))
+            if is_left_out(&tags, post.rating == "general", query)
                 || !is_picture(&extension)
                 || !tags.iter().any(|tag| tag.starts_with(&wish))
                 || !tags.iter().any(|tag| tag.contains(&theme))
@@ -573,12 +604,13 @@ pub(super) async fn wallhaven(http: &Http, query: &Query<'_>) -> Result<Vec<Cand
         .left_out()
         .map(|word| format!(" -{}", quoted(word)))
         .collect();
-    let words = format!("{}{without}", query.words());
+    let words = format!("{}{without}{NEVER_ON_WALLHAVEN}", query.words());
     let page = query.page().to_string();
     let mut asked = vec![
         ("q", words.as_str()),
         ("categories", "110"),
-        ("purity", "100"),
+        // Safe for work, and what's nearly so: the rest needs a key.
+        ("purity", if query.nsfw { "110" } else { "100" }),
         ("sorting", "relevance"),
         ("atleast", "1000x700"),
         ("page", &page),
@@ -665,8 +697,9 @@ fn deviation(item: &str, query: &Query) -> Option<Candidate> {
     let title = strip_tags(text("title")?);
     let about = strip_tags(&decode_entities(text("media:description").unwrap_or_default()));
     let words = format!("{title} {} {about}", text("media:keywords").unwrap_or_default());
-    // What's for grown-ups, or for those who pay, comes blurred.
-    if text("media:rating") != Some("nonadult") || image.contains(",blur_") || is_generated(&words) {
+    let is_safe = text("media:rating") == Some("nonadult");
+    // Much of what's for grown-ups, and all that's for those who pay, comes blurred.
+    if !(is_safe || query.nsfw) || image.contains(",blur_") || is_generated(&words) {
         return None;
     }
     // It searches loosely, and fills up with other pictures of the theme.
@@ -686,6 +719,7 @@ fn deviation(item: &str, query: &Query) -> Option<Candidate> {
             .zip(number("height"))
             .map(|(width, height)| ImageSize { width, height }),
         larger_on_page: true,
+        maybe_adult: !is_safe,
         year,
         maybe_generated: year.map_or(true, |year| year >= FIRST_GENERATED),
         words,
@@ -719,7 +753,7 @@ struct Post {
     embed: Option<Embed>,
     /// What moderators, or the poster, warn of: nudity, violence, spoilers.
     #[serde(default)]
-    labels: Vec<serde_json::Value>,
+    labels: Vec<Label>,
     #[serde(default)]
     indexed_at: String,
 }
@@ -728,7 +762,24 @@ struct Post {
 struct Author {
     handle: String,
     #[serde(default)]
-    labels: Vec<serde_json::Value>,
+    labels: Vec<Label>,
+}
+
+#[derive(Deserialize)]
+struct Label {
+    #[serde(default)]
+    val: String,
+}
+
+impl Label {
+    /// Whether it only says that a picture isn't safe for work. Others say it's
+    /// spam, or that whoever posted it doesn't want it shown to visitors.
+    fn is_nsfw(&self) -> bool {
+        matches!(
+            self.val.as_str(),
+            "porn" | "sexual" | "sexual-figurative" | "nudity" | "graphic-media" | "gore"
+        )
+    }
 }
 
 #[derive(Deserialize)]
@@ -753,8 +804,9 @@ struct EmbedImage {
     aspect_ratio: Option<ImageSize>,
 }
 
-/// The poster is credited, who's nearly always the artist when they say it's
-/// fan art.
+/// Only for a user who allows what isn't safe for work: all that says what is is
+/// the poster, or a moderator after the fact. The poster is credited, who's nearly
+/// always the artist when they say it's fan art.
 pub(super) async fn bluesky(http: &Http, query: &Query<'_>) -> Result<Vec<Candidate>> {
     let words = format!("{} fanart", query.words());
     // Only someone signed in gets a second page. The newest are mostly others.
@@ -775,7 +827,7 @@ pub(super) async fn bluesky(http: &Http, query: &Query<'_>) -> Result<Vec<Candid
     let Posts { posts } = serde_json::from_str(&answer)?;
     Ok(posts
         .into_iter()
-        .filter(|post| post.labels.is_empty() && post.author.labels.is_empty())
+        .filter(|post| post.labels.iter().chain(&post.author.labels).all(Label::is_nsfw))
         .filter_map(|post| {
             let page = post
                 .uri
@@ -810,6 +862,7 @@ pub(super) async fn bluesky(http: &Http, query: &Query<'_>) -> Result<Vec<Candid
                 aspect: image.aspect_ratio.map(ImageSize::aspect),
                 year,
                 words: words(&image.alt),
+                maybe_adult: true,
                 ..Candidate::on(FoundSite::Bluesky)
             })
         })
@@ -858,7 +911,11 @@ pub(super) async fn web(http: &Http, query: &Query<'_>, key: &str) -> Result<Vec
     let url = url(
         &http.endpoints().brave,
         "/res/v1/images/search",
-        &[("q", &words), ("count", count), ("safesearch", "strict")],
+        &[
+            ("q", words.as_str()),
+            ("count", count),
+            ("safesearch", if query.nsfw { "off" } else { "strict" }),
+        ],
     )?;
     let Some(answer) = http.search(url.as_str(), Some(("X-Subscription-Token", key))).await? else {
         return Ok(Vec::new());
@@ -886,6 +943,7 @@ pub(super) async fn web(http: &Http, query: &Query<'_>, key: &str) -> Result<Vec
                     .width
                     .zip(properties.height)
                     .map(|(width, height)| ImageSize { width, height }),
+                maybe_adult: query.nsfw,
                 ..Candidate::on(FoundSite::Web)
             })
         })
@@ -936,6 +994,7 @@ mod tests {
             kind,
             theme: &theme,
             more: None,
+            nsfw: false,
         };
         let suits = |tags: &str, score, kind| suits(&tags.split(' ').collect(), score, &query(kind));
         assert!(suits("goron_mask_(zelda)", 5, None) > suits("link holding_mask", 5, None));
@@ -981,6 +1040,7 @@ mod tests {
             kind: None,
             theme: &theme,
             more: None,
+            nsfw: false,
         };
         let item = |title: &str, rating: &str, image: &str| {
             format!(
@@ -1023,5 +1083,32 @@ mod tests {
             })
         );
         assert!(found.larger_on_page);
+
+        let found = deviations(&feed, &Query { nsfw: true, ..query });
+        let images: Vec<&str> = found.iter().map(|art| art.image.as_str()).collect();
+        assert_eq!(images, ["https://x/1.jpg?t=1&u=2", "https://x/2.jpg"]);
+    }
+
+    #[test]
+    fn leaves_out_the_young_from_what_isnt_for_everyone() {
+        let theme = zelda();
+        let query = |nsfw| Query {
+            wish: "Link",
+            kind: None,
+            theme: &theme,
+            more: None,
+            nsfw,
+        };
+        let left_out = |tags: &str, is_general, nsfw| is_left_out(&tags.split(' ').collect(), is_general, &query(nsfw));
+        assert!(left_out("link comic", true, true));
+        assert!(left_out("link swimsuit", true, false));
+        assert!(!left_out("link swimsuit", false, true));
+        assert!(!left_out("link child", true, false));
+        assert!(!left_out("link child", true, true));
+        assert!(left_out("link child", false, true));
+        assert!(left_out("young_link", false, true));
+        assert!(!left_out("young_link", true, true));
+        assert!(left_out("link child swimsuit", true, true));
+        assert!(left_out("link shota", true, false));
     }
 }
