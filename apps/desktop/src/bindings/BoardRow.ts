@@ -2,6 +2,7 @@
 import type { Idea } from "./Idea";
 import type { PickedArt } from "./PickedArt";
 import type { RowFace } from "./RowFace";
+import type { RowShape } from "./RowShape";
 import type { Wish } from "./Wish";
 
 /**
@@ -32,5 +33,9 @@ export type BoardRow = {
    * Who the list says made the art at `link`.
    */
   artist: string;
+  /**
+   * The shape of picture to look for.
+   */
+  shape: RowShape;
   pick: PickedArt | null;
 };

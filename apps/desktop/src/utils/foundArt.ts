@@ -1,5 +1,9 @@
+import type { ArtShape } from "@/bindings/ArtShape";
+import type { BoardRow } from "@/bindings/BoardRow";
 import type { FoundArt } from "@/bindings/FoundArt";
 import type { FoundSite } from "@/bindings/FoundSite";
+import type { Theme } from "@/bindings/Theme";
+import type { ChoiceOption } from "@/utils/options";
 
 /** What each site is called. */
 export const FOUND_SITES: Record<FoundSite, string> = {
@@ -11,6 +15,26 @@ export const FOUND_SITES: Record<FoundSite, string> = {
   safebooru: "Safebooru.org",
   web: "Web search",
 };
+
+/** A shape of picture to look for or show, or every one. */
+export type ShapeFilter = ArtShape | "any";
+
+export const SHAPES: ChoiceOption<ShapeFilter>[] = [
+  { value: "any", label: "Any shape" },
+  { value: "wide", label: "Wide", hint: "Fits a normal card's art box" },
+  { value: "square", label: "Square" },
+  { value: "tall", label: "Tall", hint: "Fits a full-art card" },
+];
+
+/** The only shape of picture to look for, for `row` of a deck with `theme`; `null` for any. */
+export function shapeFor(row: BoardRow, theme: Theme): ArtShape | null {
+  if (row.shape === "deck") return theme.shape;
+  return row.shape === "any" ? null : row.shape;
+}
+
+export function hasShape(art: FoundArt, filter: ShapeFilter): boolean {
+  return filter === "any" || art.shape === filter;
+}
 
 /** What's known of a picture besides its size. */
 export function aboutFound(art: FoundArt): string {

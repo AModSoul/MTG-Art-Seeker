@@ -142,7 +142,8 @@ struct Category {
 pub(super) async fn search(http: &Http, api: &Url, query: &Query<'_>) -> Result<Vec<Candidate>> {
     let wish = query.wish.replace([':', '"'], " ");
     let mut found = files(http, api, query, &format!("{} artwork", wish.trim())).await?;
-    if found.iter().filter(|(rank, _)| *rank == Rank::Artwork).count() < FEW {
+    let artworks = found.iter().filter(|(rank, _)| *rank == Rank::Artwork).count();
+    if query.needs_more(artworks, FEW) {
         let more = files(http, api, query, wish.trim()).await?;
         for file in more {
             if !found.iter().any(|(_, other)| other.image == file.1.image) {
@@ -171,6 +172,7 @@ async fn files(http: &Http, api: &Url, query: &Query<'_>, words: &str) -> Result
             ("gsrnamespace", "6"),
             ("gsrsearch", words),
             ("gsrlimit", "40"),
+            ("gsroffset", &(40 * (query.page() - 1)).to_string()),
             ("prop", "imageinfo|categories"),
             ("iiprop", "size|mime|url"),
             ("iiurlwidth", "360"),
@@ -187,7 +189,12 @@ async fn files(http: &Http, api: &Url, query: &Query<'_>, words: &str) -> Result
         .map(|query| query.pages)
         .unwrap_or_default();
     pages.sort_by_key(|page| page.index);
-    Ok(pages.into_iter().filter_map(|file| candidate(file, query)).collect())
+    Ok(pages
+        .into_iter()
+        .filter_map(|file| candidate(file, query))
+        // Dropped here, so that those left are counted.
+        .filter(|(_, art)| art.is_usable(query.theme))
+        .collect())
 }
 
 fn candidate(file: File, query: &Query) -> Option<(Rank, Candidate)> {

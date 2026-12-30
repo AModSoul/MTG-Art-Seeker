@@ -12,7 +12,7 @@ mod thumb;
 mod wiki;
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU32, Ordering},
@@ -30,7 +30,7 @@ use ts_rs::TS;
 
 use super::{
     board::BoardRow,
-    save::{artist_from_page, PrintQuality, PrintSize},
+    save::{artist_from_page, ArtShape, PrintQuality, PrintSize},
     wishlist::{Theme, WishKind},
 };
 use crate::{
@@ -113,6 +113,8 @@ pub struct Candidate {
     /// Blank when nobody says.
     pub artist: String,
     size: Option<ImageSize>,
+    /// Its width over its height, from a site that says that but not its size.
+    aspect: Option<f32>,
     official: bool,
     larger_on_page: bool,
     maybe_generated: bool,
@@ -143,6 +145,8 @@ pub struct FoundArt {
     pub artist: String,
     pub size: Option<ImageSize>,
     pub print: Option<PrintSize>,
+    /// `None` for a strip, which suits no card.
+    pub shape: Option<ArtShape>,
     /// Whether it's from the theme's own makers.
     pub official: bool,
     /// Whether its page may have a larger copy than would be saved.
@@ -169,6 +173,7 @@ impl From<&Candidate> for FoundArt {
             artist: found.artist.clone(),
             size: found.size,
             print: found.size.map(PrintSize::of),
+            shape: found.aspect().and_then(ArtShape::of),
             official: found.official,
             larger_on_page: found.larger_on_page,
             maybe_generated: found.maybe_generated,
@@ -214,6 +219,10 @@ pub struct SiteTrouble {
 #[ts(export)]
 pub struct RowArt {
     pub art: Vec<FoundArt>,
+    /// Where those begin in `art` that a search for more has added.
+    pub from: u32,
+    /// Whether a search for more that added nothing had asked for all there is.
+    pub ended: bool,
     pub trouble: Vec<SiteTrouble>,
 }
 
@@ -241,6 +250,12 @@ const PER_ROW: usize = 24;
 const ENOUGH: usize = 6;
 /// At most this many of a row's names are tried.
 const NAMES: usize = 3;
+/// At most this many of a site's pages are asked for in a round of finding more.
+const PAGES_AT_ONCE: u32 = 2;
+/// With this many pages in a row that have nothing of use, a site has no more.
+const EMPTY_PAGES: u32 = 3;
+/// At most this many rounds are gone through to find anything new.
+const ROUNDS: usize = 3;
 /// Smaller than this, a picture couldn't be used even enlarged.
 const LEAST_DPI: u32 = 150;
 /// How many rows are looked for at once: as many as keep every site's queue busy.
@@ -263,6 +278,7 @@ impl Candidate {
             title: String::new(),
             artist: String::new(),
             size: None,
+            aspect: None,
             official: false,
             larger_on_page: false,
             maybe_generated: false,
@@ -272,6 +288,23 @@ impl Candidate {
             look: None,
             shown: None,
             full: Arc::default(),
+        }
+    }
+
+    /// Its width over its height. When the site doesn't say, it isn't known until
+    /// its small picture is here.
+    fn aspect(&self) -> Option<f32> {
+        self.size
+            .map(ImageSize::aspect)
+            .or(self.aspect)
+            .or_else(|| Some(self.look?.aspect))
+    }
+
+    /// Whether it's the shape the theme wants, as far as is known.
+    fn fits(&self, theme: &Theme) -> bool {
+        match (theme.shape, self.aspect()) {
+            (Some(shape), Some(aspect)) => shape.aspects().contains(&aspect),
+            _ => true,
         }
     }
 
@@ -286,6 +319,7 @@ impl Candidate {
         is_web_url(&self.image)
             && is_web_url(&self.thumb)
             && self.size.map_or(true, |size| PrintSize::of(size).dpi >= LEAST_DPI)
+            && self.fits(theme)
             && !theme
                 .left_out()
                 .map(fold)
@@ -295,6 +329,11 @@ impl Candidate {
     /// Whether it's certain to be the same picture as `other`.
     fn is_same_file(&self, other: &Self) -> bool {
         self.image == other.image || (self.md5.is_some() && self.md5 == other.md5)
+    }
+
+    /// Whether it looks the same as `other`.
+    fn looks_like(&self, other: &Self) -> bool {
+        matches!((&self.look, &other.look), (Some(a), Some(b)) if a.is_same(b))
     }
 
     /// Whether it's the better copy, of the same picture as `other`.
@@ -307,6 +346,11 @@ impl Candidate {
             (Some(own), None) => own.width.max(own.height) >= 2000,
             (None, _) => false,
         }
+    }
+
+    /// Whether `other` is the same picture, and no better a copy.
+    fn is_as_good(&self, other: &Self) -> bool {
+        (self.is_same_file(other) || self.looks_like(other)) && !other.is_larger(self)
     }
 
     /// Takes the larger copy of `other`, the same picture from elsewhere, if it
@@ -352,7 +396,8 @@ pub struct Finder<'a> {
     web_key: Option<String>,
     /// Where the small pictures go.
     dir: PathBuf,
-    wikis: OnceCell<Vec<Url>>,
+    /// Those that answer, and whether any didn't.
+    wikis: OnceCell<(Vec<Url>, bool)>,
     /// What went wrong at each site, or wiki, by name.
     troubles: Mutex<BTreeMap<String, Trouble>>,
     fetching: Semaphore,
@@ -415,15 +460,17 @@ impl<'a> Finder<'a> {
         } else {
             &FoundSite::FIRST
         };
+        let theme = &self.theme_for(row);
         let mut found: Vec<Candidate> = Vec::new();
         for (wish, kind) in &names {
             let query = Query {
                 wish,
                 kind: *kind,
-                theme: &self.theme,
+                theme,
+                more: None,
             };
             let lists = join_all(sites.iter().map(|&site| self.ask(site, &query))).await;
-            found = self.show(found, in_turns(lists)).await;
+            found = self.show(theme, found, in_turns(lists)).await;
             if has_enough(&found) {
                 break;
             }
@@ -432,21 +479,112 @@ impl<'a> Finder<'a> {
             let query = Query {
                 wish,
                 kind: *kind,
-                theme: &self.theme,
+                theme,
+                more: None,
             };
             if !has_enough(&found) && !sites.contains(&FoundSite::Deviantart) {
                 let more = self.ask(FoundSite::Deviantart, &query).await;
-                found = self.show(found, more).await;
+                found = self.show(theme, found, more).await;
             }
             if self.web_key.is_some() && !found.iter().any(Candidate::is_large_enough) {
                 let more = self.ask(FoundSite::Web, &query).await;
-                found = self.show(found, more).await;
+                found = self.show(theme, found, more).await;
             }
         }
         // The rest is only worth a look if there's nothing better.
         found.sort_by_key(|art| !art.is_large_enough());
         found.truncate(PER_ROW);
         found
+    }
+
+    /// Looks for more art of `wish` than `shown`, for `row`: the next best of each
+    /// site, then what's on its next page. `rest` is what's left from the last
+    /// time, if it was for the same. Unless [`Rest::has_ended`], there may be more.
+    pub async fn find_more(&self, row: &BoardRow, wish: &str, shown: &[Candidate], rest: &mut Rest) -> Vec<Candidate> {
+        let kind = kind_of(row, wish);
+        let theme = &self.theme_for(row);
+        let of = (wish.trim().to_lowercase(), kind, theme.clone());
+        if rest.of.as_ref() != Some(&of) {
+            *rest = Rest {
+                of: Some(of),
+                sites: HashMap::new(),
+            };
+        }
+        let query = Query {
+            wish,
+            kind,
+            theme,
+            more: None,
+        };
+        let is_new = |art: &Candidate| !shown.iter().any(|other| other.is_as_good(art));
+        let mut more = Vec::new();
+        for _ in 0..ROUNDS {
+            let asked = FoundSite::ALL.map(|site| (site, rest.sites.remove(&site).unwrap_or_default()));
+            let asked = asked.map(|(site, left)| self.next(site, query, shown, left));
+            let mut lists = Vec::new();
+            for (site, next, left) in join_all(asked).await {
+                rest.sites.insert(site, left);
+                lists.push(next);
+            }
+            more = self.show(theme, more, in_turns(lists)).await;
+            if self.web_key.is_some() && !more.iter().any(|art| art.is_large_enough() && is_new(art)) {
+                let left = rest.sites.remove(&FoundSite::Web).unwrap_or_default();
+                let (site, next, left) = self.next(FoundSite::Web, query, shown, left).await;
+                rest.sites.insert(site, left);
+                more = self.show(theme, more, next).await;
+            }
+            // Those that only look like what's shown aren't told apart until now.
+            if more.iter().any(is_new) || rest.has_ended() {
+                break;
+            }
+        }
+        more.sort_by_key(|art| !art.is_large_enough());
+        more
+    }
+
+    /// The theme, with the shape that `row` wants.
+    fn theme_for(&self, row: &BoardRow) -> Theme {
+        Theme {
+            shape: row.shape.in_deck(self.theme.shape),
+            ..self.theme.clone()
+        }
+    }
+
+    /// The next of `site`'s pictures after `shown`, and what's then left of them.
+    async fn next(
+        &self,
+        site: FoundSite,
+        query: Query<'_>,
+        shown: &[Candidate],
+        mut left: SiteRest,
+    ) -> (FoundSite, Vec<Candidate>, SiteRest) {
+        let most = most_of(site);
+        // Another site may have shown the same since.
+        left.spare
+            .retain(|art| !shown.iter().any(|other| other.is_same_file(art)));
+        left.failed = false;
+        for _ in 0..PAGES_AT_ONCE {
+            if left.spare.len() >= most || left.empty >= EMPTY_PAGES {
+                break;
+            }
+            let query = Query {
+                more: Some(left.pages + 1),
+                ..query
+            };
+            let Some(page) = self.ask_page(site, &query).await else {
+                left.failed = true;
+                break;
+            };
+            left.pages += 1;
+            left.empty = if page.is_empty() { left.empty + 1 } else { 0 };
+            for art in page {
+                if !shown.iter().chain(&left.spare).any(|other| other.is_same_file(&art)) {
+                    left.spare.push(art);
+                }
+            }
+        }
+        let next = left.spare.drain(..most.min(left.spare.len())).collect();
+        (site, next, left)
     }
 
     /// Why any site couldn't be searched.
@@ -478,13 +616,21 @@ impl<'a> Finder<'a> {
         trouble.message = message;
     }
 
-    /// What `site` has for `query`: nothing, if it can't be asked.
+    /// The best `site` has for `query`: nothing, if it can't be asked.
     async fn ask(&self, site: FoundSite, query: &Query<'_>) -> Vec<Candidate> {
+        let mut found = self.ask_page(site, query).await.unwrap_or_default();
+        found.truncate(most_of(site));
+        found
+    }
+
+    /// All that `site` answers `query` with that could be used, best first; `None`
+    /// if it can't be asked.
+    async fn ask_page(&self, site: FoundSite, query: &Query<'_>) -> Option<Vec<Candidate>> {
         if self.is_left_alone(site.name()) {
-            return Vec::new();
+            return None;
         }
         let answer = match site {
-            FoundSite::Wiki => Ok(self.ask_wikis(query).await),
+            FoundSite::Wiki => Ok(self.ask_wikis(query).await?),
             FoundSite::Danbooru => sites::danbooru(self.http, query).await,
             FoundSite::Wallhaven => sites::wallhaven(self.http, query).await,
             FoundSite::Deviantart => sites::deviantart(self.http, query).await,
@@ -494,49 +640,55 @@ impl<'a> Finder<'a> {
         };
         match answer {
             Ok(mut found) => {
-                found.retain(|art| art.is_usable(&self.theme));
-                found.truncate(if site == FoundSite::Web { PER_ROW } else { PER_SITE });
+                found.retain(|art| art.is_usable(query.theme));
                 for art in &mut found {
                     if art.artist.is_empty() {
                         art.artist = art.page.as_deref().and_then(artist_from_page).unwrap_or_default();
                     }
                 }
-                found
+                Some(found)
             }
             Err(error) => {
                 self.note_trouble(site.name(), &error);
-                Vec::new()
+                None
             }
         }
     }
 
-    /// What each wiki has. One that fails is left alone without the others.
-    async fn ask_wikis(&self, query: &Query<'_>) -> Vec<Candidate> {
+    /// What each wiki has. One that fails is left alone without the others; `None`
+    /// if that leaves nothing.
+    async fn ask_wikis(&self, query: &Query<'_>) -> Option<Vec<Candidate>> {
         // Looked for once, whatever comes of it.
         let find = || async {
             let wikis = wiki::wikis(self.http, &self.theme).await;
             for (address, error) in &wikis.missing {
                 self.note_trouble(address, error);
             }
-            wikis.apis
+            (wikis.apis, !wikis.missing.is_empty())
         };
         let mut lists = Vec::new();
-        for wiki in self.wikis.get_or_init(find).await {
+        let (wikis, mut failed) = self.wikis.get_or_init(find).await;
+        for wiki in wikis {
             let name = wiki.authority();
             if self.is_left_alone(name) {
+                failed = true;
                 continue;
             }
             match wiki::search(self.http, wiki, query).await {
                 Ok(found) => lists.push(found),
-                Err(error) => self.note_trouble(name, &error),
+                Err(error) => {
+                    self.note_trouble(name, &error);
+                    failed = true;
+                }
             }
         }
-        in_turns(lists)
+        let found = in_turns(lists);
+        (!failed || !found.is_empty()).then_some(found)
     }
 
     /// `shown`, and those of `more` that aren't the same pictures, with their
     /// small pictures fetched. One that has none any more is left out.
-    async fn show(&self, mut shown: Vec<Candidate>, more: Vec<Candidate>) -> Vec<Candidate> {
+    async fn show(&self, theme: &Theme, mut shown: Vec<Candidate>, more: Vec<Candidate>) -> Vec<Candidate> {
         let mut new: Vec<Candidate> = Vec::new();
         for art in more {
             let mut others = shown.iter_mut().chain(new.iter_mut());
@@ -551,11 +703,11 @@ impl<'a> Finder<'a> {
             .collect()
             .await;
         for art in fetched.into_iter().flatten() {
-            let same = |other: &&mut Candidate| match (&other.look, &art.look) {
-                (Some(a), Some(b)) => a.is_same(b),
-                _ => false,
-            };
-            match shown.iter_mut().find(same) {
+            // Only now is it known of some.
+            if !art.fits(theme) {
+                continue;
+            }
+            match shown.iter_mut().find(|other| other.looks_like(&art)) {
                 Some(other) => other.absorb(art),
                 None => shown.push(art),
             }
@@ -584,6 +736,55 @@ impl<'a> Finder<'a> {
         art.look = Some(look);
         art.shown = Some(Arc::new(shown));
         Some(art)
+    }
+}
+
+/// What a search for more of one wish's art has yet to show.
+#[derive(Debug, Default)]
+pub struct Rest {
+    /// The wish, what kind of thing it is, and how it was looked for.
+    of: Option<(String, Option<WishKind>, Theme)>,
+    sites: HashMap<FoundSite, SiteRest>,
+}
+
+impl Rest {
+    /// Whether no site has any more, of those that could be asked.
+    pub fn has_ended(&self) -> bool {
+        self.sites
+            .values()
+            .all(|left| left.spare.is_empty() && (left.failed || left.empty >= EMPTY_PAGES))
+    }
+}
+
+#[derive(Debug, Default)]
+struct SiteRest {
+    /// How many of its pages have been asked for.
+    pages: u32,
+    /// How many of the last had nothing in them that could be used.
+    empty: u32,
+    /// Whether it couldn't be asked, the last time.
+    failed: bool,
+    /// The best first, page by page.
+    spare: Vec<Candidate>,
+}
+
+/// Adds `more` to a row's `art`. What's there stays as it is, since the user may
+/// be looking at it: of the same picture, only a larger copy is added.
+pub fn add(art: &mut Vec<Candidate>, more: Vec<Candidate>) {
+    for new in more {
+        match art.iter_mut().find(|other| other.is_as_good(&new)) {
+            Some(other) => other.absorb(new),
+            None => art.push(new),
+        }
+    }
+}
+
+/// At most how many of `site`'s pictures are shown at once.
+fn most_of(site: FoundSite) -> usize {
+    if site == FoundSite::Web {
+        PER_ROW
+    } else {
+        PER_SITE
     }
 }
 
@@ -764,6 +965,62 @@ mod tests {
             2800,
         ));
         assert_eq!(small.site, FoundSite::Danbooru);
+    }
+
+    #[test]
+    fn says_what_shape_a_picture_is() {
+        let shape = |width, height| FoundArt::from(&art(FoundSite::Wiki, "a", width, height)).shape;
+        // Card Anvil's M15 art box, and its whole sheet.
+        assert_eq!(shape(2512, 1839), Some(ArtShape::Wide));
+        assert_eq!(shape(3264, 4440), Some(ArtShape::Tall));
+        assert_eq!(shape(1100, 1000), Some(ArtShape::Square));
+        assert_eq!(shape(1000, 1100), Some(ArtShape::Square));
+        // A screen's, and a phone's.
+        assert_eq!(shape(1920, 1080), Some(ArtShape::Wide));
+        assert_eq!(shape(1080, 1920), Some(ArtShape::Tall));
+        // Two screens', and a long comic's.
+        assert_eq!(shape(3840, 1080), None);
+        assert_eq!(shape(800, 4000), None);
+
+        // A site that doesn't say how large it is: as its small picture is.
+        let dir = tempfile::tempdir().unwrap();
+        let small = dir.path().join("a.png");
+        image::RgbImage::new(300, 450).save(&small).unwrap();
+        let unsaid = Candidate {
+            size: None,
+            look: Some(thumb::shrink(&small, &dir.path().join("a.jpg")).unwrap()),
+            ..art(FoundSite::Bluesky, "a", 1, 1)
+        };
+        assert_eq!(FoundArt::from(&unsaid).shape, Some(ArtShape::Tall));
+
+        let theme = |shape| Theme {
+            shape,
+            ..Theme::default()
+        };
+        assert!(unsaid.is_usable(&theme(Some(ArtShape::Tall))) && !unsaid.is_usable(&theme(Some(ArtShape::Wide))));
+        assert!(unsaid.is_usable(&theme(None)));
+        // It may be, as far as anyone knows yet.
+        let unknown = Candidate { look: None, ..unsaid };
+        assert!(unknown.is_usable(&theme(Some(ArtShape::Wide))));
+    }
+
+    #[test]
+    fn adds_more_without_changing_whats_there() {
+        let mut shown = vec![art(FoundSite::Danbooru, "https://x.com/jane/status/1", 2000, 1500)];
+        shown[0].md5 = Some("abc".into());
+        let id = shown[0].id;
+        let copy = |width, height| Candidate {
+            md5: Some("abc".into()),
+            artist: "jane".into(),
+            ..art(FoundSite::Safebooru, "https://a.example", width, height)
+        };
+        add(&mut shown, vec![copy(1000, 750)]);
+        assert_eq!((shown.len(), shown[0].id, shown[0].artist.as_str()), (1, id, "jane"));
+        add(&mut shown, vec![copy(4000, 3000), art(FoundSite::Wiki, "b", 900, 900)]);
+        assert_eq!((shown.len(), shown[0].id, shown[1].size.unwrap().width), (3, id, 4000));
+        // The larger one's there now.
+        add(&mut shown, vec![copy(3000, 2250)]);
+        assert_eq!(shown.len(), 3);
     }
 
     #[test]

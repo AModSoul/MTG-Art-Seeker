@@ -5,4 +5,15 @@ import type { SiteTrouble } from "./SiteTrouble";
 /**
  * What a search for one row found, and why any site couldn't be searched.
  */
-export type RowArt = { art: Array<FoundArt>; trouble: Array<SiteTrouble> };
+export type RowArt = {
+  art: Array<FoundArt>;
+  /**
+   * Where those begin in `art` that a search for more has added.
+   */
+  from: number;
+  /**
+   * Whether a search for more that added nothing had asked for all there is.
+   */
+  ended: boolean;
+  trouble: Array<SiteTrouble>;
+};

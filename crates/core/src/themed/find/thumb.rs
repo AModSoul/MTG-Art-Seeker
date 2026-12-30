@@ -45,7 +45,8 @@ const QUALITY: u8 = 85;
 pub(super) struct Look {
     /// Where each of 8 rows of 9 patches gets darker to the right.
     darker: u64,
-    aspect: f32,
+    /// Its width over its height.
+    pub aspect: f32,
 }
 
 /// How many of the 64 may differ.

@@ -66,7 +66,7 @@ export const StartsFromAFile: Story = {
       "Card Name,Nickname",
       "",
       "Hyrule",
-      { name: "The Legend of Zelda", search: "zelda", leaveOut: "", wikis: "" },
+      { name: "The Legend of Zelda", search: "zelda", leaveOut: "", wikis: "", shape: null },
       defaultSettings,
     );
     await expect(await canvas.findByRole("heading", { name: "Hyrule" })).toBeVisible();
@@ -148,7 +148,12 @@ export const SearchesForAll: Story = {
 export const PicksAFoundPicture: Story = {
   beforeEach: () => {
     useThemed.setState({ board: { ...hyrule, rows: [wantedRow] } });
-    mocked(api.searchRowArt).mockResolvedValue({ art: foundArt, trouble: [] });
+    mocked(api.searchRowArt).mockResolvedValue({
+      art: foundArt,
+      from: 0,
+      ended: false,
+      trouble: [],
+    });
     mocked(api.pickFoundArt).mockResolvedValue({ ...wantedRow, pick: pickedRow.pick });
   },
   play: async ({ canvas }) => {
@@ -158,6 +163,7 @@ export const PicksAFoundPicture: Story = {
       hyrule.id,
       0,
       "Golden Power",
+      false,
       defaultSettings,
     );
     const page = "Open the page of this one: 600 × 420, by Mary-Major, from DeviantArt";
@@ -220,6 +226,154 @@ export const SaysWhatKind: Story = {
       ],
     });
     await expect(await kind("Creature")).toBeVisible();
+  },
+};
+
+/** A card that wants another shape than its deck does. */
+export const WantsAnotherShape: Story = {
+  beforeEach: () => {
+    const theme = { ...hyrule.theme, shape: "tall" as const };
+    // Its own is the deck's too.
+    const rows = [wantedRow, { ...pickedRow, shape: "tall" as const }];
+    useThemed.setState({ board: { ...hyrule, theme, rows } });
+    mocked(api.editBoardRow).mockImplementation(async (_board, _row, edit) => ({
+      ...wantedRow,
+      shape: edit.shape ?? "deck",
+    }));
+  },
+  play: async ({ canvas }) => {
+    const menu = (name: string) => canvas.findByRole("button", { name });
+    await expect(await menu("Shape to look for, for Hyrule Castle: Tall")).toBeVisible();
+    await userEvent.click(await menu("Shape to look for, for The Triforce: Tall"));
+    await expect(await screen.findByRole("menuitemradio", { name: /^Tall/ })).toBeChecked();
+    await userEvent.click(screen.getByRole("menuitemradio", { name: /^Wide/ }));
+    await expect(api.editBoardRow).toHaveBeenCalledWith(hyrule.id, 0, { shape: "wide" });
+    await expect(await menu("Shape to look for, for The Triforce: Wide")).toBeVisible();
+
+    await userEvent.click(canvas.getByRole("button", { name: "Search for The Triforce" }));
+    await expect(await canvas.findByText(/^Nothing wide found\./)).toBeVisible();
+    await userEvent.click(await menu("Shape to look for, for The Triforce: Wide"));
+    await userEvent.click(await screen.findByRole("menuitemradio", { name: "Any shape" }));
+    await expect(await menu("Shape to look for, for The Triforce: Any shape")).toBeVisible();
+    // It hasn't been searched for in any shape yet.
+    await expect(canvas.getByText(/^Nothing wide found\./)).toBeVisible();
+    await userEvent.click(canvas.getByRole("button", { name: "Search for The Triforce" }));
+    await expect(await canvas.findByText(/^Nothing found\./)).toBeVisible();
+  },
+};
+
+/** Finding more than the first search showed: it's added after the rest and brought into view, until
+ * there's no more. */
+export const FindsMore: Story = {
+  beforeEach: () => {
+    const many = Array.from({ length: 12 }, (_, i) => ({ ...foundArt[0]!, id: i + 1 }));
+    const more = [...many, { ...foundArt[1]!, id: 13 }];
+    const evenMore = [...more, { ...foundArt[2]!, id: 14 }];
+    useThemed.setState({ board: { ...hyrule, rows: [pickedRow] } });
+    mocked(api.searchRowArt)
+      .mockResolvedValueOnce({ art: many, from: 0, ended: false, trouble: [] })
+      .mockResolvedValueOnce({ art: more, from: 12, ended: false, trouble: [] })
+      .mockResolvedValueOnce({ art: more, from: 13, ended: true, trouble: [] })
+      .mockResolvedValue({ art: evenMore, from: 13, ended: true, trouble: [] });
+  },
+  play: async ({ canvas }) => {
+    const button = canvas.getByRole("button", { name: /^Find more for/ });
+    await expect(button).toBeDisabled();
+    await userEvent.click(canvas.getByRole("button", { name: /^Search for (?!all)/ }));
+    await waitFor(() => expect(button).toBeEnabled());
+    // They're put away, as the card has its art; those added aren't.
+    await expect(canvas.queryByRole("button", { name: /^Use this for/ })).toBeNull();
+    await userEvent.click(button);
+    await expect(api.searchRowArt).toHaveBeenLastCalledWith(
+      hyrule.id,
+      0,
+      expect.any(String),
+      true,
+      defaultSettings,
+    );
+    const added = await canvas.findByRole("button", { name: /^Use this for .*2894 × 4093/ });
+    await waitFor(() => expect(isInView(added)).toBe(true));
+    await expect(canvas.getAllByRole("button", { name: /^Use this for/ })).toHaveLength(13);
+    await userEvent.click(button);
+    const message = await screen.findByText("No more pictures to find");
+    await waitFor(() => expect(message).toBeVisible());
+    // It can be pressed again without going back to it.
+    await expect(button).toHaveFocus();
+
+    // Those the board isn't showing are at least told of.
+    await userEvent.click(canvas.getByRole("button", { name: /^Shape of the pictures to show/ }));
+    await userEvent.click(await screen.findByRole("menuitemradio", { name: /^Tall/ }));
+    await userEvent.click(button);
+    const hidden = await screen.findByText("Found 1 more, in other shapes than tall");
+    await waitFor(() => expect(hidden).toBeVisible());
+
+    // A site that couldn't be asked may have more.
+    mocked(api.searchRowArt).mockResolvedValue({
+      art: await api.searchRowArt(hyrule.id, 0, "", true, defaultSettings).then(({ art }) => art),
+      from: 14,
+      ended: false,
+      trouble: [{ site: "Danbooru", message: "it couldn't be reached" }],
+    });
+    await userEvent.click(button);
+    const trouble = await screen.findByText("Danbooru: it couldn't be reached.");
+    await waitFor(() => expect(trouble).toBeVisible());
+    await expect(screen.queryByText("Nothing new this time")).toBeNull();
+  },
+};
+
+/** Whether `element` is where the row's pictures have been scrolled to. */
+function isInView(element: HTMLElement): boolean {
+  const { left, right } = element.getBoundingClientRect();
+  return left >= 0 && right <= window.innerWidth;
+}
+
+/** Showing only the pictures of one shape: a row says how many aren't, and can show them all. */
+export const ShowsOneShape: Story = {
+  beforeEach: () => {
+    useThemed.setState({
+      board: { ...hyrule, rows: [wantedRow, { ...wantedRow, card: 1, nickname: "Ganon" }] },
+      found: { [hyrule.id]: { 0: foundArt, 1: foundArt.slice(0, 1) } },
+    });
+    mocked(api.viewFoundArt).mockRejectedValue(new Error("It isn't there any more"));
+  },
+  play: async ({ canvas }) => {
+    const pictures = () => canvas.queryAllByRole("button", { name: /^Use this for/ });
+    const choose = async (from: string, to: RegExp) => {
+      await userEvent.click(
+        canvas.getByRole("button", { name: `Shape of the pictures to show: ${from}` }),
+      );
+      await userEvent.click(await screen.findByRole("menuitemradio", { name: to }));
+    };
+    await expect(pictures()).toHaveLength(4);
+    await choose("Any shape", /^Tall/);
+    await waitFor(() => expect(pictures()).toHaveLength(1));
+    await expect(pictures()[0]).toHaveAccessibleName(/2894 × 4093/);
+    await expect(canvas.getByText("1 of the 3 found is tall.")).toBeVisible();
+    await expect(canvas.getByText("The one found isn't tall.")).toBeVisible();
+
+    // The arrows in the large view keep to them too.
+    await userEvent.click(canvas.getByRole("button", { name: /^See this one larger/ }));
+    await waitFor(() => expect(screen.getByText("Picture 1 of 1 for The Triforce")).toBeVisible());
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // One row shows them all, until another shape is chosen.
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Show every shape for The Triforce" }),
+    );
+    await expect(pictures()).toHaveLength(3);
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Show only tall pictures for The Triforce" }),
+    );
+    await expect(pictures()).toHaveLength(1);
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Show every shape for The Triforce" }),
+    );
+    await choose("Tall", /^Wide/);
+    await waitFor(() => expect(pictures()).toHaveLength(1));
+    await expect(pictures()[0]).toHaveAccessibleName(/600 × 420/);
+    await choose("Wide", /^Any shape/);
+    await waitFor(() => expect(pictures()).toHaveLength(4));
   },
 };
 
@@ -316,12 +470,14 @@ export const ChangesTheSearch: Story = {
     await userEvent.type(dialog.getByLabelText("Deck's name"), " again");
     await userEvent.type(dialog.getByLabelText("Leave out"), "chibi");
     await userEvent.type(dialog.getByLabelText("Wikis"), "zeldawiki.wiki");
+    await userEvent.click(dialog.getByText("Tall"));
     await userEvent.click(dialog.getByRole("button", { name: "Save" }));
     await expect(api.editBoard).toHaveBeenCalledWith(hyrule.id, {
       title: "Hyrule again",
-      theme: { ...hyrule.theme, leaveOut: "chibi", wikis: "zeldawiki.wiki" },
+      theme: { ...hyrule.theme, leaveOut: "chibi", wikis: "zeldawiki.wiki", shape: "tall" },
     });
     await expect(await canvas.findByRole("heading", { name: "Hyrule again" })).toBeVisible();
+    await expect(canvas.getByText("Tall art")).toBeVisible();
   },
 };
 

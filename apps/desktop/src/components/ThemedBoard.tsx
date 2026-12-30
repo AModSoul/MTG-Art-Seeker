@@ -10,6 +10,7 @@ import {
   Image,
   Input,
   Spacer,
+  Spinner,
   Stack,
   Text,
 } from "@chakra-ui/react";
@@ -25,6 +26,7 @@ import {
   LuFolderOpen,
   LuImage,
   LuImageOff,
+  LuImagePlus,
   LuSearch,
   LuSend,
   LuSquare,
@@ -35,6 +37,8 @@ import type { Board } from "@/bindings/Board";
 import type { BoardRow } from "@/bindings/BoardRow";
 import type { PickedArt } from "@/bindings/PickedArt";
 import type { PrintQuality } from "@/bindings/PrintQuality";
+import type { RowShape } from "@/bindings/RowShape";
+import type { Theme } from "@/bindings/Theme";
 import type { ThemedSite } from "@/bindings/ThemedSite";
 import type { WishKind } from "@/bindings/WishKind";
 import { FoundPictures } from "@/components/FoundPictures";
@@ -57,7 +61,8 @@ import {
   useThemed,
   wishFor,
 } from "@/themedStore";
-import { findOption, type Option } from "@/utils/options";
+import { SHAPES, type ShapeFilter } from "@/utils/foundArt";
+import { type ChoiceOption, findOption, type Option } from "@/utils/options";
 import { EmptyState } from "@mtg-art/ui/empty-state";
 import {
   MenuContent,
@@ -82,6 +87,15 @@ const KINDS: Option<WishKind | typeof ANY>[] = [
   { value: "location", label: "Place" },
   { value: "event", label: "Event" },
 ];
+
+/** The shapes a card can look for in a deck of `theme`: the deck's own first. */
+function rowShapes(theme: Theme): ChoiceOption<RowShape>[] {
+  const decks = SHAPES.find(({ value }) => value === (theme.shape ?? "any"));
+  return [
+    { value: "deck", label: decks?.label ?? "", hint: theme.shape ? "As the deck" : undefined },
+    ...SHAPES.filter(({ value }) => value !== (theme.shape ?? "any")),
+  ];
+}
 
 /** Where to look, in the order they're offered. */
 const SITES: Option<ThemedSite>[] = [
@@ -109,6 +123,10 @@ function isWanting(row: BoardRow): boolean {
 /** A themed deck: a row for each picture it needs, to look for it and see what was picked. */
 export function ThemedBoard({ board }: { board: Board }) {
   const [filter, setFilter] = useState<Filter>("all");
+  const [shape, setShape] = useState<ShapeFilter>("any");
+  const hasFound = useThemed((state) =>
+    Object.values(state.found[board.id] ?? {}).some((art) => art.length > 0),
+  );
   const sending = useCardAnvil((state) => state.sending > 0);
   const wanting = board.rows.filter(isWanting).length;
   const picked = board.rows.filter((row) => artOf(row) !== null).length;
@@ -128,7 +146,7 @@ export function ThemedBoard({ board }: { board: Board }) {
 
   return (
     <Flex direction="column" h="full">
-      <HStack px="5" py="3" gap="3" borderBottomWidth="1px" flexWrap="wrap">
+      <HStack px="5" py="3" gap="2" borderBottomWidth="1px" flexWrap="wrap">
         <Tooltip content="All themed decks">
           <IconButton
             size="sm"
@@ -143,6 +161,13 @@ export function ThemedBoard({ board }: { board: Board }) {
           {board.title || "Untitled deck"}
         </Heading>
         {board.theme.name && <Text color="fg.muted">{board.theme.name}</Text>}
+        {board.theme.shape && (
+          <Tooltip content="No other shape is looked for, unless a card says so. Change it in the search options.">
+            <Badge tabIndex={0}>
+              {SHAPES.find(({ value }) => value === board.theme.shape)?.label} art
+            </Badge>
+          </Tooltip>
+        )}
         <ThemedOptions board={board} />
         <Spacer />
         <SegmentedControl
@@ -155,6 +180,16 @@ export function ThemedBoard({ board }: { board: Board }) {
             if (chosen) setFilter(chosen);
           }}
         />
+        {hasFound && (
+          <ChoiceMenu
+            size="sm"
+            label="Shape of the pictures to show"
+            prefix="Show: "
+            options={SHAPES}
+            value={shape}
+            onChange={setShape}
+          />
+        )}
         <DeckSearch board={board} />
         <Button
           size="sm"
@@ -182,7 +217,7 @@ export function ThemedBoard({ board }: { board: Board }) {
         <ScrollArea flex="1" minH="0">
           <Box as="ul" listStyleType="none">
             {rows.map(({ row, at }) => (
-              <ThemedRow key={at} row={row} at={at} />
+              <ThemedRow key={at} row={row} at={at} theme={board.theme} shape={shape} />
             ))}
           </Box>
         </ScrollArea>
@@ -217,7 +252,17 @@ function DeckSearch({ board }: { board: Board }) {
 }
 
 /** One card: what it's reskinned as, its picked art, and where to look for more. */
-function ThemedRow({ row, at }: { row: BoardRow; at: number }) {
+function ThemedRow({
+  row,
+  at,
+  theme,
+  shape,
+}: {
+  row: BoardRow;
+  at: number;
+  theme: Theme;
+  shape: ShapeFilter;
+}) {
   const card = row.face?.name ?? row.name;
   const name = row.nickname || card;
   const art = artOf(row);
@@ -247,11 +292,17 @@ function ThemedRow({ row, at }: { row: BoardRow; at: number }) {
             Keeps Magic's own art.
           </Text>
         ) : (
-          <Search row={row} at={at} name={name} />
+          <Search row={row} at={at} name={name} theme={theme} />
         )}
         {art && <Picked key={art.version} pick={art} at={at} name={name} />}
         {row.face && row.idea !== "keepOriginal" && (
-          <FoundPictures at={at} name={name} hasArt={art !== null} />
+          <FoundPictures
+            at={at}
+            name={name}
+            hasArt={art !== null}
+
+            shape={shape}
+          />
         )}
         {row.notes && (
           <Text fontSize="sm" color="fg.muted" lineClamp={3} whiteSpace="pre-line">
@@ -330,44 +381,76 @@ function CorrectCard({ at, name }: { at: number; name: string }) {
 }
 
 /** What to look for, starting from the row's first wish, and where. */
-function Search({ row, at, name }: { row: BoardRow; at: number; name: string }) {
+function Search({
+  row,
+  at,
+  name,
+  theme,
+}: {
+  row: BoardRow;
+  at: number;
+  name: string;
+  theme: Theme;
+}) {
   const [wish, setWish] = useState(row.wishes[0]?.name ?? "");
-  const [searching, setSearching] = useState(false);
+  const [searching, setSearching] = useState<"first" | "more" | null>(null);
+  const hasSearched = useThemed(
+    (state) => state.board !== null && state.found[state.board.id]?.[at] !== undefined,
+  );
 
-  async function search() {
+  async function search(what: "first" | "more") {
     if (!wish.trim() || searching) return;
-    setSearching(true);
-    await searchRow(at, wish);
-    setSearching(false);
+    setSearching(what);
+    await searchRow(at, wish, what === "more");
+    setSearching(null);
   }
 
   const kind = wishFor(row, wish)?.kind ?? null;
+  // One of its own that's the same as the deck's isn't told apart from it.
+  const shape = row.shape === (theme.shape ?? "any") ? "deck" : row.shape;
   const names = new Set(row.wishes.flatMap((other) => [other.name, ...other.aliases]));
   const others = [...names].filter((other) => other !== wish);
   return (
     <Stack gap="1">
-      <HStack gap="2">
+      <HStack gap="2" flexWrap="wrap">
         <Input
           size="sm"
+          flex="1"
+          minW="40"
           maxW="md"
           value={wish}
           aria-label={`What to look for, for ${name}`}
           placeholder="What should the art show?"
           onChange={(event) => setWish(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter") void search();
+            if (event.key === "Enter") void search("first");
           }}
         />
         <Button
           size="sm"
           variant={row.pick ? "outline" : "subtle"}
           disabled={!wish.trim()}
-          loading={searching}
+          // Not disabled, which would take the focus.
+          aria-disabled={searching !== null}
+          aria-busy={searching === "first"}
           aria-label={`Search for ${name}`}
-          onClick={() => void search()}
+          onClick={() => void search("first")}
         >
-          <LuSearch /> Search
+          {searching === "first" ? <Spinner size="inherit" /> : <LuSearch />} Search
         </Button>
+        <Tooltip content="Adds pictures the search hasn't shown yet.">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!wish.trim() || !hasSearched}
+            aria-disabled={searching !== null}
+            aria-busy={searching === "more"}
+            aria-label={`Find more for ${name}`}
+            onClick={() => void search("more")}
+          >
+            {searching === "more" ? <Spinner size="inherit" /> : <LuImagePlus />} Find more
+          </Button>
+        </Tooltip>
         {/* Only mounted while open: a deck has a hundred of these. */}
         <MenuRoot
           lazyMount
@@ -397,11 +480,21 @@ function Search({ row, at, name }: { row: BoardRow; at: number; name: string }) 
         </MenuRoot>
       </HStack>
       <HStack gap="1" flexWrap="wrap">
-        <KindMenu
-          kind={kind}
-          name={name}
+        {/* What kind of thing the art should show, which the search goes by. */}
+        <ChoiceMenu
+          size="2xs"
+          label={`What kind of thing to look for, for ${name}`}
+          options={KINDS}
+          value={kind ?? ANY}
           disabled={!wish.trim()}
-          onChange={(chosen) => void setKind(at, wish, chosen)}
+          onChange={(chosen) => void setKind(at, wish, chosen === ANY ? null : chosen)}
+        />
+        <ChoiceMenu
+          size="2xs"
+          label={`Shape to look for, for ${name}`}
+          options={rowShapes(theme)}
+          value={shape}
+          onChange={(chosen) => void editRow(at, { shape: chosen })}
         />
         {others.length > 0 && (
           <Text fontSize="xs" color="fg.muted" ms="2">
@@ -418,42 +511,55 @@ function Search({ row, at, name }: { row: BoardRow; at: number; name: string }) 
   );
 }
 
-/** What kind of thing the art should show, which the search goes by. */
-function KindMenu({
-  kind,
-  name,
+/** A small menu to choose one of a few things from, whose button says which it is. */
+function ChoiceMenu<T extends string>({
+  size,
+  label,
+  prefix,
+  options,
+  value,
   disabled,
   onChange,
 }: {
-  kind: WishKind | null;
-  name: string;
-  disabled: boolean;
-  onChange: (kind: WishKind | null) => void;
+  size: "2xs" | "sm";
+  label: string;
+  /** What comes before the choice on the button. */
+  prefix?: string;
+  options: readonly ChoiceOption<T>[];
+  value: T;
+  disabled?: boolean;
+  onChange: (value: T) => void;
 }) {
-  const label = KINDS.find((option) => option.value === (kind ?? ANY))?.label;
+  const chosen = options.find((option) => option.value === value)?.label;
   return (
     <MenuRoot lazyMount unmountOnExit>
       <MenuTrigger asChild>
         <Button
-          size="2xs"
+          size={size}
           variant="outline"
           disabled={disabled}
-          aria-label={`What kind of thing to look for, for ${name}: ${label}`}
+          aria-label={`${label}: ${chosen}`}
         >
-          {label} <LuChevronDown />
+          {prefix}
+          {chosen} <LuChevronDown />
         </Button>
       </MenuTrigger>
       <MenuContent>
         <MenuRadioItemGroup
-          value={kind ?? ANY}
-          onValueChange={({ value }) => {
-            const chosen = findOption(KINDS, value);
-            if (chosen) onChange(chosen === ANY ? null : chosen);
+          value={value}
+          onValueChange={(event) => {
+            const picked = findOption(options, event.value);
+            if (picked) onChange(picked);
           }}
         >
-          {KINDS.map((option) => (
+          {options.map((option) => (
             <MenuRadioItem key={option.value} value={option.value}>
               {option.label}
+              {option.hint && (
+                <Text as="span" display="block" fontSize="xs" color="fg.muted">
+                  {option.hint}
+                </Text>
+              )}
             </MenuRadioItem>
           ))}
         </MenuRadioItemGroup>

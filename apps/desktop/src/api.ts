@@ -136,9 +136,10 @@ export const api = {
     return invoke<number[]>("search_board_art", { board, settings, onEvent: channel });
   },
   stopBoardSearch: () => invoke<void>("stop_board_search"),
-  /** Looks for `wish` to be the art of a row, on the same sites. */
-  searchRowArt: (board: string, row: number, wish: string, settings: Settings) =>
-    invoke<RowArt>("search_row_art", { board, row, wish, settings }),
+  /** Looks for `wish` to be the art of a row, on the same sites. With `more`, for what it hasn't
+   * found yet, which comes after what it has. */
+  searchRowArt: (board: string, row: number, wish: string, more: boolean, settings: Settings) =>
+    invoke<RowArt>("search_row_art", { board, row, wish, more, settings }),
   /** Downloads the picture `id` that was found for a row, to see it large. */
   viewFoundArt: (board: string, row: number, id: number) =>
     invoke<FullArt>("view_found_art", { board, row, id }),

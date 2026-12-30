@@ -12,7 +12,7 @@ use ts_rs::TS;
 
 use super::{
     save::PickedArt,
-    wishlist::{wishes_of, Idea, Theme, Wish, WishCard, WishList},
+    wishlist::{wishes_of, Idea, RowShape, Theme, Wish, WishCard, WishList},
 };
 use crate::{
     card::Card,
@@ -60,6 +60,9 @@ pub struct BoardRow {
     pub link: String,
     /// Who the list says made the art at `link`.
     pub artist: String,
+    /// The shape of picture to look for.
+    #[serde(default)]
+    pub shape: RowShape,
     pub pick: Option<PickedArt>,
 }
 
@@ -85,6 +88,7 @@ pub struct RowEdit {
     pub nickname: Option<String>,
     pub idea: Option<Idea>,
     pub wishes: Option<Vec<Wish>>,
+    pub shape: Option<RowShape>,
 }
 
 /// What the user can change of a [`Board`] itself: whatever is given.
@@ -107,6 +111,9 @@ impl BoardRow {
         if let Some(mut wishes) = edit.wishes {
             wishes.retain(|wish| !wish.name.trim().is_empty());
             self.wishes = wishes;
+        }
+        if let Some(shape) = edit.shape {
+            self.shape = shape;
         }
     }
 
@@ -281,6 +288,7 @@ fn rows_for(index: u32, card: WishCard, printing: Option<&Card>) -> Vec<BoardRow
             notes: card.notes.clone(),
             link: card.link.clone(),
             artist: card.artist.clone(),
+            shape: card.shape,
             pick: None,
         })
         .collect()
@@ -318,6 +326,7 @@ impl Board {
             notes: row.notes,
             link: row.link,
             artist: row.artist,
+            shape: row.shape,
         };
         let mut rows = rows_for(row.card, card, Some(printing)).into_iter();
         if let Some(first) = rows.next() {

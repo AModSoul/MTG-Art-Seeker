@@ -125,7 +125,9 @@ all-ages site, Wallhaven, Bluesky and Safebooru.org, and on DeviantArt for what 
 and shows small pictures to choose from. A 100-card deck takes about four minutes. The magnifier
 shows a picture large, and clicking a picture saves it, with its artist and page. Say whether a card
 shows a character, an item, a place or something else, below what to look for, and the search goes
-by it. For a card nothing suits, change the words and **Search** again, or **Look on a site**:
+by it. **Find more** adds pictures the search didn't show. To get only wide pictures, for normal cards,
+or tall ones, for full-art cards, choose a shape before a search, in the deck's search options or below a card's words, or in
+the menu above the cards after one. For a card nothing suits, change the words and **Search** again, or **Look on a site**:
 Google Images, ArtStation, Pixiv and others open in the app's own window, where you save an image as
 you do a larger copy.
 

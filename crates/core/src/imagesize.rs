@@ -18,6 +18,13 @@ pub struct ImageSize {
     pub height: u32,
 }
 
+impl ImageSize {
+    /// The width over the height.
+    pub fn aspect(self) -> f32 {
+        self.width as f32 / self.height.max(1) as f32
+    }
+}
+
 /// The size of the image at `path`, or `None` if its header can't be read.
 pub fn image_size(path: &Path, kind: ImageKind) -> Option<ImageSize> {
     let mut file = BufReader::new(File::open(path).ok()?);

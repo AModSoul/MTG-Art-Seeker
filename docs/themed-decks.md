@@ -101,6 +101,8 @@ A file can be UTF-8, UTF-16 or, for Excel's plain CSV, in the encoding of the co
   is left alone.
 - `theme.leaveOut` is what no picture may be called or tagged, and `theme.wikis` where its official
   art is. Both are lists separated by commas, and can be changed in the board's search options.
+- `theme.shape` is the only shape of picture to look for: `wide`, `square` or `tall`. Without it, any.
+  A card's own `shape` comes before it, and can be `any` too.
 - Fields the app doesn't know are ignored, so later ones can be added without a new version.
 
 ## The board
@@ -190,6 +192,30 @@ The app asks the sites that allow it, and shows small pictures to choose from un
 there. `themed::find` does it. Any of them can be seen large before it's chosen, which downloads it
 whole. The one that's chosen is saved as any pick is, with the artist and page the site gave.
 
+**Find more** adds what a row's search didn't show: each site's next six, then those on its next page,
+and then the web's, with a key. The first time, each site is asked again; after that, only once
+fewer than six are left of what it gave. A site with nothing of use on three pages in a row has no
+more. Bluesky gives no second page to a visitor, so its newest posts stand in
+for one.
+
+A picture has one of three shapes, by its width over its height:
+
+| Shape  | Width over height | Fits                               |
+| ------ | ----------------- | ---------------------------------- |
+| Wide   | 1.17 to 2.05      | A normal card's art box (1.37)     |
+| Square | 0.85 to 1.17      |                                    |
+| Tall   | 0.49 to 0.85      | A full-art card, with bleed (0.74) |
+
+Anything longer would lose over a third of itself on a card, and has none. Where a site doesn't give a
+picture's size, its small picture's is used. There are two ways to choose by shape:
+
+- **Before a search**, in the deck's search options (`theme.shape`), or under a card's words for that
+  card alone (`shape`): any other shape is left out, and
+  doesn't take the place of one that fits. Danbooru and Wallhaven are asked for only that shape,
+  except for square ones on Wallhaven, which has no word for them.
+- **After it**, in the menu above the board: only that shape is shown of what was found. A row says how
+  many fit, and can show the rest.
+
 | Site          | What's asked                                                                                                             | What it says of a picture                                   |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- |
 | Wikis         | The files that show the wish, artwork first. Any that runs MediaWiki; Fandom's, by the theme's name, if none is given    | Its size. Marked **Official**, if it's filed as artwork     |
@@ -235,6 +261,7 @@ events did badly, so the finder window still matters.
 - [x] Danbooru, Wallhaven, Safebooru.org and DeviantArt for every row, to choose from small pictures
 - [x] The same picture on two sites shown once; words to leave out
 - [x] Say on the board what kind of thing a wish is; see a picture large before choosing it
+- [x] Look for, or show, only wide, square or tall pictures; find more than the first few
 
 **3. More places**
 

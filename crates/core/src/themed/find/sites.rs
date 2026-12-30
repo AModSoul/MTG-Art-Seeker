@@ -12,6 +12,7 @@ use crate::{
     imagesize::ImageSize,
     text::{decode_entities, fold, strip_tags},
     themed::{
+        save::ArtShape,
         search::{quoted, tag, with_theme},
         wishlist::{Theme, WishKind},
     },
@@ -25,12 +26,25 @@ pub(super) struct Query<'a> {
     pub wish: &'a str,
     pub kind: Option<WishKind>,
     pub theme: &'a Theme,
+    /// Which page of each site's answers to look on for more than its best few,
+    /// from 1.
+    pub more: Option<u32>,
 }
 
 impl Query<'_> {
     /// The wish and the theme, for a site that searches text.
     pub fn words(&self) -> String {
         with_theme(self.wish.trim(), self.theme.search_words())
+    }
+
+    pub fn page(&self) -> u32 {
+        self.more.unwrap_or(1)
+    }
+
+    /// Whether to ask a site in another way, when it has given `found` so far and
+    /// `enough` would do.
+    pub fn needs_more(&self, found: usize, enough: usize) -> bool {
+        self.more.is_some() || found < enough
     }
 
     /// Whether it's of a thing or a place, which most pictures tagged with it
@@ -324,13 +338,13 @@ pub(super) async fn danbooru(http: &Http, query: &Query<'_>) -> Result<Vec<Candi
             return answers.best();
         }
     }
-    if answers.found.len() < PER_SITE {
+    if query.needs_more(answers.found.len(), PER_SITE) {
         let tagged = danbooru_posts(http, query, &format!("*{wish}* {theme}")).await;
         if !answers.take(tagged) {
             return answers.best();
         }
     }
-    if answers.found.len() < FEW {
+    if query.needs_more(answers.found.len(), FEW) {
         // A place or an item often has no tag, but its artist names it.
         let wish = query.wish.replace(['"', '*'], "");
         let named = danbooru_posts(http, query, &format!("commentary:\"{}\" {theme}", wish.trim())).await;
@@ -346,8 +360,17 @@ fn has_tag_with(words: &str, tag: &str) -> bool {
 
 async fn danbooru_posts(http: &Http, query: &Query<'_>, tags: &str) -> Result<Vec<(f32, Candidate)>> {
     let base = &http.endpoints().danbooru;
-    let tags = format!("{tags} rating:g");
-    let url = url(base, "/posts.json", &[("limit", "200"), ("tags", &tags)])?;
+    let mut tags = format!("{tags} rating:g");
+    if let Some(shape) = query.theme.shape {
+        // Like the rating, it isn't counted as a tag.
+        tags += &format!(" ratio:{:.2}..{:.2}", shape.aspects().start(), shape.aspects().end());
+    }
+    let page = query.page().to_string();
+    let url = url(
+        base,
+        "/posts.json",
+        &[("limit", "200"), ("page", &page), ("tags", &tags)],
+    )?;
     let Some(answer) = http.search(url.as_str(), None).await? else {
         return Ok(Vec::new());
     };
@@ -445,7 +468,7 @@ pub(super) async fn safebooru(http: &Http, query: &Query<'_>) -> Result<Vec<Cand
     if query.is_of_nobody() && !answers.take(safebooru_posts(http, query, "no_humans ").await) {
         return answers.best();
     }
-    if answers.found.len() < PER_SITE {
+    if query.needs_more(answers.found.len(), PER_SITE) {
         answers.take(safebooru_posts(http, query, "").await);
     }
     answers.best()
@@ -464,6 +487,7 @@ async fn safebooru_posts(http: &Http, query: &Query<'_>, also: &str) -> Result<V
             ("q", "index"),
             ("json", "1"),
             ("limit", "200"),
+            ("pid", &(query.page() - 1).to_string()),
             ("tags", &tags),
         ],
     )?;
@@ -549,17 +573,23 @@ pub(super) async fn wallhaven(http: &Http, query: &Query<'_>) -> Result<Vec<Cand
         .left_out()
         .map(|word| format!(" -{}", quoted(word)))
         .collect();
-    let url = url(
-        &http.endpoints().wallhaven,
-        "/api/v1/search",
-        &[
-            ("q", &format!("{}{without}", query.words())),
-            ("categories", "110"),
-            ("purity", "100"),
-            ("sorting", "relevance"),
-            ("atleast", "1000x700"),
-        ],
-    )?;
+    let words = format!("{}{without}", query.words());
+    let page = query.page().to_string();
+    let mut asked = vec![
+        ("q", words.as_str()),
+        ("categories", "110"),
+        ("purity", "100"),
+        ("sorting", "relevance"),
+        ("atleast", "1000x700"),
+        ("page", &page),
+    ];
+    match query.theme.shape {
+        Some(ArtShape::Wide) => asked.push(("ratios", "landscape")),
+        Some(ArtShape::Tall) => asked.push(("ratios", "portrait")),
+        // It has no word for one that's nearly square.
+        Some(ArtShape::Square) | None => {}
+    }
+    let url = url(&http.endpoints().wallhaven, "/api/v1/search", &asked)?;
     let Some(answer) = http.search(url.as_str(), None).await? else {
         return Ok(Vec::new());
     };
@@ -591,7 +621,11 @@ pub(super) async fn deviantart(http: &Http, query: &Query<'_>) -> Result<Vec<Can
     let url = url(
         &http.endpoints().deviantart,
         "/rss.xml",
-        &[("type", "deviation"), ("q", &query.words())],
+        &[
+            ("type", "deviation"),
+            ("q", &query.words()),
+            ("offset", &(60 * (query.page() - 1)).to_string()),
+        ],
     )?;
     let mut found = http
         .search(url.as_str(), None)
@@ -723,10 +757,17 @@ struct EmbedImage {
 /// fan art.
 pub(super) async fn bluesky(http: &Http, query: &Query<'_>) -> Result<Vec<Candidate>> {
     let words = format!("{} fanart", query.words());
+    // Only someone signed in gets a second page. The newest are mostly others.
+    let (limit, sort) = match query.more {
+        None => ("40", "top"),
+        Some(1) => ("100", "top"),
+        Some(2) => ("100", "latest"),
+        Some(_) => return Ok(Vec::new()),
+    };
     let url = url(
         &http.endpoints().bluesky,
         "/xrpc/app.bsky.feed.searchPosts",
-        &[("q", &words), ("limit", "40"), ("sort", "top")],
+        &[("q", &words), ("limit", limit), ("sort", sort)],
     )?;
     let Some(answer) = http.search(url.as_str(), None).await? else {
         return Ok(Vec::new());
@@ -766,6 +807,7 @@ pub(super) async fn bluesky(http: &Http, query: &Query<'_>) -> Result<Vec<Candid
                 // The picture's size, where it was posted from an app that says
                 // so; otherwise only its shape, such as 4 by 3.
                 size: image.aspect_ratio.filter(|size| size.width.max(size.height) > 100),
+                aspect: image.aspect_ratio.map(ImageSize::aspect),
                 year,
                 words: words(&image.alt),
                 ..Candidate::on(FoundSite::Bluesky)
@@ -807,10 +849,16 @@ struct WebProperties {
 /// keeping results: only what's picked stays once the app closes.
 pub(super) async fn web(http: &Http, query: &Query<'_>, key: &str) -> Result<Vec<Candidate>> {
     let words = format!("{} art", query.words());
+    // All it gives, for as much as the first few cost.
+    let count = match query.more {
+        None => "50",
+        Some(1) => "200",
+        Some(_) => return Ok(Vec::new()),
+    };
     let url = url(
         &http.endpoints().brave,
         "/res/v1/images/search",
-        &[("q", &words), ("count", "50"), ("safesearch", "strict")],
+        &[("q", &words), ("count", count), ("safesearch", "strict")],
     )?;
     let Some(answer) = http.search(url.as_str(), Some(("X-Subscription-Token", key))).await? else {
         return Ok(Vec::new());
@@ -887,6 +935,7 @@ mod tests {
             wish: "Goron Mask",
             kind,
             theme: &theme,
+            more: None,
         };
         let suits = |tags: &str, score, kind| suits(&tags.split(' ').collect(), score, &query(kind));
         assert!(suits("goron_mask_(zelda)", 5, None) > suits("link holding_mask", 5, None));
@@ -931,6 +980,7 @@ mod tests {
             wish: "Death Mountain",
             kind: None,
             theme: &theme,
+            more: None,
         };
         let item = |title: &str, rating: &str, image: &str| {
             format!(

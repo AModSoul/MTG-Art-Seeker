@@ -8,9 +8,10 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
+use super::save::ArtShape;
 use crate::{
     list::{line_count, parse_list},
     Error, Result,
@@ -43,6 +44,10 @@ pub struct Theme {
     /// The addresses of wikis about it, separated by commas, for its official
     /// art: `zelda.fandom.com`.
     pub wikis: String,
+    /// The only shape of picture to look for; any, without one. A card can have its
+    /// own: [`WishCard::shape`].
+    #[serde(deserialize_with = "if_known")]
+    pub shape: Option<ArtShape>,
 }
 
 impl Theme {
@@ -102,6 +107,44 @@ pub struct WishCard {
     /// Who the list says made that art.
     #[serde(default)]
     pub artist: String,
+    #[serde(default, deserialize_with = "if_known")]
+    pub shape: RowShape,
+}
+
+/// What this app doesn't know loses only itself, not the list it's in.
+fn if_known<'de, D: Deserializer<'de>, T: Default + DeserializeOwned>(
+    deserializer: D,
+) -> std::result::Result<T, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// The shape of picture to look for, for one card.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum RowShape {
+    /// [`Theme::shape`].
+    #[default]
+    Deck,
+    /// Any, whatever the deck's is.
+    Any,
+    Wide,
+    Square,
+    Tall,
+}
+
+impl RowShape {
+    /// The only shape to look for in a deck that looks for `decks`; any, if `None`.
+    pub fn in_deck(self, decks: Option<ArtShape>) -> Option<ArtShape> {
+        match self {
+            Self::Deck => decks,
+            Self::Any => None,
+            Self::Wide => Some(ArtShape::Wide),
+            Self::Square => Some(ArtShape::Square),
+            Self::Tall => Some(ArtShape::Tall),
+        }
+    }
 }
 
 /// How settled it is what a card should show.
@@ -279,6 +322,7 @@ impl WishCard {
             notes: String::new(),
             link: String::new(),
             artist: String::new(),
+            shape: RowShape::default(),
         }
     }
 }
@@ -533,6 +577,25 @@ mod tests {
         assert_eq!(ideas, [Idea::Decided, Idea::Undecided]);
         let list = read("Card Name\tNickname\tIdea\nSol Ring\tTriforce\t\n").unwrap();
         assert_eq!(list.cards[0].idea, Idea::Undecided);
+    }
+
+    #[test]
+    fn a_cards_shape_comes_before_its_decks() {
+        let list = read(
+            r#"{ "theme": { "shape": "tall" }, "cards": [
+                { "name": "Sol Ring" }, { "name": "Forest", "shape": "any" }, { "name": "Opt", "shape": "wide" }
+            ] }"#,
+        )
+        .unwrap();
+        let shapes: Vec<_> = list
+            .cards
+            .iter()
+            .map(|card| card.shape.in_deck(list.theme.shape))
+            .collect();
+        assert_eq!(shapes, [Some(ArtShape::Tall), None, Some(ArtShape::Wide)]);
+
+        let list = read(r#"{ "theme": { "shape": "any" }, "cards": [{ "name": "Opt", "shape": "round" }] }"#).unwrap();
+        assert_eq!((list.theme.shape, list.cards[0].shape), (None, RowShape::Deck));
     }
 
     fn names(wishes: &[Wish]) -> Vec<&str> {

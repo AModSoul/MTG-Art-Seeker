@@ -1,6 +1,7 @@
 import { create } from "zustand";
 
 import { api } from "@/api";
+import type { ArtShape } from "@/bindings/ArtShape";
 import type { Board } from "@/bindings/Board";
 import type { BoardEdit } from "@/bindings/BoardEdit";
 import type { BoardRow } from "@/bindings/BoardRow";
@@ -16,6 +17,7 @@ import type { Wish } from "@/bindings/Wish";
 import type { WishKind } from "@/bindings/WishKind";
 import { showError, showInfo, showLoading, showSuccess, showWarning } from "@/notify";
 import { FOUND_TOAST, send, useRun, useSettings } from "@/store";
+import { shapeFor } from "@/utils/foundArt";
 import { toaster } from "@mtg-art/ui/toaster";
 
 // --- Themed decks: boards the Rust side keeps, a file each --------------------
@@ -30,11 +32,22 @@ interface ThemedState {
   /** The pictures found for each deck's rows since the app started, by the deck's id and the
    * row's place in it. */
   found: Record<string, Record<number, FoundArt[]>>;
+  /** The only shape each of those was looked for in, as `found` is; `null` for any. */
+  foundShapes: Record<string, Record<number, ArtShape | null>>;
+  /** Where the pictures begin that were last added to a row's, for the row to show them. */
+  added: AddedArt | null;
   /** The search for a whole deck's art, while it goes on. */
   search: DeckSearching | null;
   /** The found pictures that have been looked at large, by their ids: `null` for one that
    * couldn't be downloaded. */
   full: Record<number, FullArt | null>;
+}
+
+interface AddedArt {
+  board: string;
+  row: number;
+  /** The place of the first among the row's pictures. */
+  from: number;
 }
 
 interface DeckSearching {
@@ -50,6 +63,8 @@ export const useThemed = create<ThemedState>()(() => ({
   boards: null,
   board: null,
   found: {},
+  foundShapes: {},
+  added: null,
   search: null,
   full: {},
 }));
@@ -205,10 +220,13 @@ export async function setKind(at: number, words: string, kind: WishKind | null) 
   });
 }
 
-/** Keeps the pictures found for row `at` of deck `board`. */
-function keepFound(board: string, at: number, art: FoundArt[]) {
-  useThemed.setState(({ found }) => ({
-    found: { ...found, [board]: { ...found[board], [at]: art } },
+/** Keeps the pictures found for row `at` of deck `board`, as it was when they were looked for. */
+function keepFound({ id, rows, theme }: Board, at: number, art: FoundArt[]) {
+  const row = rows[at];
+  const shape = row ? shapeFor(row, theme) : null;
+  useThemed.setState(({ found, foundShapes }) => ({
+    found: { ...found, [id]: { ...found[id], [at]: art } },
+    foundShapes: { ...foundShapes, [id]: { ...foundShapes[id], [at]: shape } },
   }));
 }
 
@@ -237,7 +255,7 @@ export async function searchDeck() {
   try {
     const rows = await api.searchBoardArt(board.id, settings, (event) => {
       if (event.event === "found") {
-        keepFound(board.id, event.row, event.art);
+        keepFound(board, event.row, event.art);
         show({ done: current.done + 1 });
       } else if (event.event === "skipped") {
         show({ done: current.done + 1 });
@@ -261,8 +279,9 @@ export async function stopSearch() {
   }
 }
 
-/** Looks for `wish` on every site that lets an app ask, to be the art of row `at`. */
-export async function searchRow(at: number, wish: string) {
+/** Looks for `wish` on every site that lets an app ask, to be the art of row `at`. With `more`,
+ * what's found is shown after what was. */
+export async function searchRow(at: number, wish: string, more = false) {
   const { board } = useThemed.getState();
   const { settings } = useSettings.getState();
   const row = board?.rows[at];
@@ -270,8 +289,24 @@ export async function searchRow(at: number, wish: string) {
   if (!board || !row || !settings || !words) return;
   await rememberWish(row, at, words);
   try {
-    const { art, trouble } = await api.searchRowArt(board.id, at, words, settings);
-    keepFound(board.id, at, art);
+    const { art, from, ended, trouble } = await api.searchRowArt(
+      board.id,
+      at,
+      words,
+      more,
+      settings,
+    );
+    keepFound(board, at, art);
+    if (more && art.length > from) {
+      useThemed.setState({ added: { board: board.id, row: at, from } });
+    } else if (more && trouble.length === 0) {
+      // Otherwise there may well be more, on a site that couldn't be asked.
+      showInfo(ended ? "No more pictures to find" : "Nothing new this time", {
+        description: ended
+          ? "Try other words, or look on a site."
+          : "Find more again to look further.",
+      });
+    }
     showTrouble(trouble);
   } catch (error) {
     showError("Couldn't search for the art", error);

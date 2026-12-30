@@ -88,6 +88,43 @@ pub enum PrintQuality {
     Small,
 }
 
+/// What a picture can fill without losing much of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum ArtShape {
+    /// A normal card's art box, 1.37 to 1.
+    Wide,
+    Square,
+    /// A whole card, 0.74 to 1 with its bleed.
+    Tall,
+}
+
+/// How many times as wide as it's tall a picture is that isn't square: about
+/// halfway to the art box. A tall one is that much taller than it's wide.
+const WIDE: f32 = 1.17;
+/// With more than this it's a strip, which would lose over a third of itself.
+const WIDEST: f32 = 2.05;
+
+impl ArtShape {
+    /// How many times as wide as they're tall pictures of this shape are.
+    pub fn aspects(self) -> std::ops::RangeInclusive<f32> {
+        match self {
+            Self::Wide => WIDE..=WIDEST,
+            Self::Square => 1.0 / WIDE..=WIDE,
+            Self::Tall => 1.0 / WIDEST..=1.0 / WIDE,
+        }
+    }
+
+    /// The shape of a picture `aspect` times as wide as it's tall; `None` of a
+    /// strip, which suits no card.
+    pub fn of(aspect: f32) -> Option<Self> {
+        [Self::Square, Self::Wide, Self::Tall]
+            .into_iter()
+            .find(|shape| shape.aspects().contains(&aspect))
+    }
+}
+
 /// The art box of Card Anvil's M15 frame at [`SHEET_DPI`], in pixels.
 const ART_BOX: (u32, u32) = (2512, 1839);
 const SHEET_DPI: u32 = 1200;
@@ -274,7 +311,7 @@ pub fn artist_from_page(page: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::themed::wishlist::{Idea, Wish};
+    use crate::themed::wishlist::{Idea, RowShape, Wish};
 
     fn row() -> BoardRow {
         BoardRow {
@@ -295,6 +332,7 @@ mod tests {
             notes: String::new(),
             link: String::new(),
             artist: String::new(),
+            shape: RowShape::Deck,
             pick: None,
         }
     }

@@ -14,7 +14,10 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { editBoard } from "@/themedStore";
+import { SHAPES } from "@/utils/foundArt";
+import { findOption } from "@/utils/options";
 import { Field } from "@mtg-art/ui/field";
+import { SegmentedControl } from "@mtg-art/ui/segmented-control";
 import { Tooltip } from "@mtg-art/ui/tooltip";
 
 /** What a deck is called, and how its art is searched for. */
@@ -99,6 +102,21 @@ function Options({ board, onDone }: { board: Board; onDone: () => void }) {
               placeholder="zelda.fandom.com"
               spellCheck={false}
               onChange={(event) => setTheme({ ...theme, wikis: event.target.value })}
+            />
+          </Field>
+          <Field
+            label="Shape to look for"
+            helperText="Any other is left out of each search. Wide fits a normal card's art box, and tall a full-art card. A card can have its own."
+          >
+            <SegmentedControl
+              size="sm"
+              aria-label="Shape to look for"
+              value={theme.shape ?? "any"}
+              items={SHAPES}
+              onValueChange={(event) => {
+                const shape = findOption(SHAPES, event.value);
+                if (shape) setTheme({ ...theme, shape: shape === "any" ? null : shape });
+              }}
             />
           </Field>
         </Stack>

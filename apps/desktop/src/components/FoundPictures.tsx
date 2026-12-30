@@ -12,21 +12,46 @@ import {
   Text,
 } from "@chakra-ui/react";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LuChevronDown, LuChevronUp, LuExternalLink, LuZoomIn } from "react-icons/lu";
 
 import type { FoundArt } from "@/bindings/FoundArt";
 import { FoundPreview } from "@/components/FoundPreview";
+import { showInfo } from "@/notify";
 import { openFound, pickFound, useThemed, viewFound } from "@/themedStore";
-import { aboutFound, FOUND_SITES } from "@/utils/foundArt";
+import { aboutFound, FOUND_SITES, hasShape, type ShapeFilter } from "@/utils/foundArt";
 import { ScrollArea } from "@mtg-art/ui/scroll-area";
 import { Tooltip } from "@mtg-art/ui/tooltip";
 
-/** The pictures found for a row, to choose its art from. Once it has some, the others are a
- * click away. */
-export function FoundPictures({ at, name, hasArt }: { at: number; name: string; hasArt: boolean }) {
+/** The pictures found for a row, to choose its art from: those of the shape the user wants, and
+ * the rest a click away. Once it has some, they all are. */
+export function FoundPictures({
+  at,
+  name,
+  hasArt,
+  shape,
+}: {
+  at: number;
+  name: string;
+  hasArt: boolean;
+  /** The shape to show of what's found. */
+  shape: ShapeFilter;
+}) {
   const found = useThemed((state) => state.board && state.found[state.board.id]?.[at]);
+  const added = useThemed((state) =>
+    state.added?.board === state.board?.id && state.added?.row === at ? state.added : null,
+  );
+  const wanted = useThemed((state) => state.board && state.foundShapes[state.board.id]?.[at]);
   const [open, setOpen] = useState(false);
+  // Those just added are to be seen, even if the rest were put away.
+  const [lastAdded, setLastAdded] = useState(added);
+  if (added !== lastAdded) {
+    setLastAdded(added);
+    if (added) setOpen(true);
+  }
+  // The shape that all of this row's are shown in spite of.
+  const [ignored, setIgnored] = useState<ShapeFilter | null>(null);
+  if (ignored !== null && ignored !== shape) setIgnored(null);
   // The one being downloaded.
   const [saving, setSaving] = useState<number | null>(null);
   // The one being looked at large.
@@ -35,11 +60,37 @@ export function FoundPictures({ at, name, hasArt }: { at: number; name: string; 
   // put away.
   const opener = useRef<HTMLElement | null>(null);
   const toggle = useRef<HTMLButtonElement | null>(null);
+
+  const fitting = (found ?? []).filter((art) => hasShape(art, shape));
+  const showsAll = ignored === shape;
+  const shown = showsAll ? (found ?? []) : fitting;
+  const fresh = added ? (found ?? []).slice(added.from) : [];
+  const newest = fresh.find((art) => shown.includes(art));
+  const hidden = newest ? 0 : fresh.length;
+  const viewport = useRef<HTMLDivElement | null>(null);
+  const firstAdded = useRef<HTMLDivElement | null>(null);
+  const seenAdded = useRef(added);
+  useEffect(() => {
+    if (seenAdded.current === added) return;
+    seenAdded.current = added;
+    if (hidden > 0) {
+      const message = `Found ${hidden} more, in other shapes than ${shape}`;
+      // The toaster renders at once, which an effect can't.
+      queueMicrotask(() => showInfo(message));
+    } else if (viewport.current && firstAdded.current) {
+      // Only sideways: the user may be at another card by now.
+      viewport.current.scrollLeft +=
+        firstAdded.current.getBoundingClientRect().left -
+        viewport.current.getBoundingClientRect().left;
+    }
+  }, [added, hidden, shape]);
   if (!found) return null;
   if (found.length === 0) {
     return (
       <Text fontSize="sm" color="fg.muted">
-        Nothing found. Try other words, or look on a site.
+        {wanted
+          ? `Nothing ${wanted} found. Try other words or another shape, or look on a site.`
+          : "Nothing found. Try other words, or look on a site."}
       </Text>
     );
   }
@@ -61,6 +112,8 @@ export function FoundPictures({ at, name, hasArt }: { at: number; name: string; 
   }
 
   const isOpen = open || !hasArt;
+  const isFiltered = fitting.length < found.length;
+  const count = isFiltered ? `${fitting.length} of ${found.length}` : found.length;
   return (
     <Stack gap="2">
       {hasArt && (
@@ -74,16 +127,40 @@ export function FoundPictures({ at, name, hasArt }: { at: number; name: string; 
           onClick={() => setOpen(!open)}
         >
           {isOpen ? <LuChevronUp /> : <LuChevronDown />}
-          {isOpen ? "Hide pictures" : `Other pictures (${found.length})`}
+          {isOpen ? "Hide pictures" : `Other pictures (${count})`}
         </Button>
       )}
-      {isOpen && (
+      {isOpen && isFiltered && (
+        <HStack gap="2">
+          <Text fontSize="sm" color="fg.muted">
+            {countShape(fitting.length, found.length, shape)}
+          </Text>
+          <Button
+            size="2xs"
+            variant="outline"
+            aria-label={
+              showsAll ? `Show only ${shape} pictures for ${name}` : `Show every shape for ${name}`
+            }
+            onClick={() => setIgnored(showsAll ? null : shape)}
+          >
+            {showsAll ? `Only ${shape}` : "Show all"}
+          </Button>
+        </HStack>
+      )}
+      {isOpen && shown.length > 0 && (
         // As wide as the row, however many there are: it's they that scroll, not the board.
-        <ScrollArea orientation="horizontal" label={`Pictures found for ${name}`} w="0" minW="full">
+        <ScrollArea
+          orientation="horizontal"
+          label={`Pictures found for ${name}`}
+          viewportRef={viewport}
+          w="0"
+          minW="full"
+        >
           <HStack gap="3" align="start" pb="3">
-            {found.map((art) => (
+            {shown.map((art) => (
               <FoundPicture
                 key={art.id}
+                ref={art === newest ? firstAdded : undefined}
                 art={art}
                 name={name}
                 saving={saving === art.id}
@@ -100,7 +177,7 @@ export function FoundPictures({ at, name, hasArt }: { at: number; name: string; 
         </ScrollArea>
       )}
       <FoundPreview
-        found={found}
+        found={shown}
         viewing={viewing}
         name={name}
         saving={saving !== null}
@@ -113,7 +190,15 @@ export function FoundPictures({ at, name, hasArt }: { at: number; name: string; 
   );
 }
 
+/** How many of the pictures found are of a shape, when some aren't. */
+function countShape(fitting: number, found: number, shape: ShapeFilter): string {
+  if (found === 1) return `The one found isn't ${shape}.`;
+  if (fitting === 0) return `None of the ${found} found are ${shape}.`;
+  return `${fitting} of the ${found} found ${fitting === 1 ? "is" : "are"} ${shape}.`;
+}
+
 function FoundPicture({
+  ref,
   art,
   name,
   saving,
@@ -122,6 +207,7 @@ function FoundPicture({
   onView,
   onOpen,
 }: {
+  ref?: React.Ref<HTMLDivElement>;
   art: FoundArt;
   name: string;
   saving: boolean;
@@ -134,7 +220,7 @@ function FoundPicture({
   const size = art.size && `${art.size.width} × ${art.size.height}`;
   const what = [size, art.artist && `by ${art.artist}`, `from ${site}`].filter(Boolean).join(", ");
   return (
-    <Box w="40" flexShrink="0">
+    <Box ref={ref} w="40" flexShrink="0">
       <Tooltip content={aboutFound(art)}>
         <chakra.button
           type="button"

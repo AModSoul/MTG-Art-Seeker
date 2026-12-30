@@ -16,6 +16,7 @@ const row: BoardRow = {
   notes: "Gold, on black",
   link: "",
   artist: "",
+  shape: "deck",
   pick: null,
 };
 
@@ -89,7 +90,7 @@ export const unknownRow: BoardRow = {
 export const hyrule: Board = {
   id: "18a1-2b",
   title: "Hyrule",
-  theme: { name: "The Legend of Zelda", search: "zelda", leaveOut: "", wikis: "" },
+  theme: { name: "The Legend of Zelda", search: "zelda", leaveOut: "", wikis: "", shape: null },
   rows: [wantedRow, pickedRow, smallRow, originalRow, unknownRow],
 };
 
@@ -103,6 +104,7 @@ export const foundArt: FoundArt[] = [
     artist: "",
     size: { width: 1441, height: 1432 },
     print: { dpi: 688, quality: "good" },
+    shape: "square",
     official: true,
     largerOnPage: false,
     maybeGenerated: false,
@@ -117,6 +119,7 @@ export const foundArt: FoundArt[] = [
     artist: "jane doe",
     size: { width: 2894, height: 4093 },
     print: { dpi: 1382, quality: "good" },
+    shape: "tall",
     official: false,
     largerOnPage: false,
     maybeGenerated: false,
@@ -131,6 +134,7 @@ export const foundArt: FoundArt[] = [
     artist: "Mary-Major",
     size: { width: 600, height: 420 },
     print: { dpi: 274, quality: "small" },
+    shape: "wide",
     official: false,
     largerOnPage: true,
     maybeGenerated: true,
