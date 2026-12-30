@@ -2975,7 +2975,9 @@ async fn builds_a_themed_board_from_the_card_data() {
     )
     .unwrap();
     let cards = data.current();
-    let board = board::build(&servers.http(), cards.as_deref(), &Settings::default(), list).await;
+    let board = board::build(&servers.http(), cards.as_deref(), &Settings::default(), list)
+        .await
+        .unwrap();
     assert_eq!(
         board_faces(&board),
         [
@@ -3017,7 +3019,9 @@ async fn asks_scryfall_for_a_themed_boards_other_cards_and_keeps_unknown_ones() 
         .mount(&servers.scryfall)
         .await;
     let list = wishlist::read("Karn, Scion of Urza\nBonecrusher Gaint\nNobody\n").unwrap();
-    let board = board::build(&servers.http(), None, &Settings::default(), list).await;
+    let board = board::build(&servers.http(), None, &Settings::default(), list)
+        .await
+        .unwrap();
     assert_eq!(
         board_faces(&board),
         [
@@ -3026,4 +3030,23 @@ async fn asks_scryfall_for_a_themed_boards_other_cards_and_keeps_unknown_ones() 
             ("Nobody", None),
         ]
     );
+}
+
+/// Every card would look like one that doesn't exist, for good.
+#[tokio::test]
+async fn starts_no_themed_board_while_scryfall_cant_be_asked() {
+    let servers = Servers::start().await;
+    Mock::given(path("/cards/collection"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&servers.scryfall)
+        .await;
+    Mock::given(path("/cards/named"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&servers.scryfall)
+        .await;
+    let list = wishlist::read("Sol Ring\n").unwrap();
+    let error = board::build(&servers.http(), None, &Settings::default(), list)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("403"), "{error}");
 }

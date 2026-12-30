@@ -3,7 +3,8 @@
 //! It's kept apart from [`crate::manual`], which saves a larger copy of a
 //! card's own art: this art is meant to be different, so it isn't checked
 //! against the card's, and the history never hears of it. Otherwise a later
-//! run of the same card would get it.
+//! run of the same card would get it. Its folder is its own too, so a run
+//! can't replace it.
 
 use std::path::{Path, PathBuf};
 
@@ -12,7 +13,10 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 use ts_rs::TS;
 
-use super::board::{Board, BoardRow, RowFace};
+use super::{
+    board::{Board, BoardRow, RowFace},
+    search::is_search,
+};
 use crate::{
     engine::{output_dir_for, PathReserver, TempFile},
     faces::UNKNOWN_ARTIST,
@@ -24,7 +28,8 @@ use crate::{
     Error, Result,
 };
 
-/// The folder themed art goes in, with [`Settings::source_folders`] on.
+/// The folder themed art goes in, whatever [`Settings::source_folders`] says:
+/// a run may replace any file of the same name in the folder it saves in.
 const FOLDER: &str = "themed";
 
 /// The art picked for a [`BoardRow`].
@@ -37,11 +42,15 @@ pub struct PickedArt {
     pub artist: String,
     /// Where the image was downloaded from, if it can be again.
     pub url: Option<String>,
-    /// The page it was on.
+    /// The page it was on, unless that was a search.
     pub page: Option<String>,
     pub size: Option<ImageSize>,
     /// How it would print; `None` if its size couldn't be read.
     pub print: Option<PrintSize>,
+    /// Which of the row's picks it is, from 1. A new one can take the path of
+    /// the last, so the path doesn't tell them apart.
+    #[serde(default)]
+    pub version: u32,
 }
 
 /// How a picture would print, cropped to fill a normal card's art box.
@@ -85,8 +94,9 @@ impl PrintSize {
 }
 
 /// Saves the image at `downloaded`, which the user picked at `image_url` on
-/// `page`, as the art of `row`, a row of `board`. The file its last pick was
-/// saved as is replaced. `downloaded` is left where it is.
+/// `page`, as the art of `row`, a row of `board`. `downloaded` is left where it
+/// is, and so is the file of the row's last pick, unless this one takes its
+/// name: once the board is saved, [`discard`] it.
 pub async fn save_pick(
     settings: &Settings,
     board: &Board,
@@ -106,7 +116,9 @@ pub async fn save_pick(
         url: image_url.to_owned(),
         reason: "it isn't a JPEG, PNG or WebP image".into(),
     })?;
-    let page = page.filter(|page| is_web_url(page)).map(str::to_owned);
+    let page = page
+        .filter(|page| is_web_url(page) && !is_search(page))
+        .map(str::to_owned);
     let artist = page
         .as_deref()
         .and_then(artist_from_page)
@@ -119,13 +131,10 @@ pub async fn save_pick(
     let temp = TempFile::beside(&dir);
     tokio::fs::copy(downloaded, temp.path()).await?;
     let size = image_size(temp.path(), kind);
-    let old = row.pick.as_ref().map(|pick| PathBuf::from(&pick.path));
-    let path = path_for(settings, &dir, face, &artist, kind.extension(), old.as_deref());
+    let old = row.pick.as_ref().map(|pick| Path::new(&pick.path));
+    let path = path_for(settings, &dir, face, &artist, kind.extension(), old);
     tokio::fs::rename(temp.path(), &path).await?;
     temp.keep();
-    if let Some(old) = old.filter(|old| *old != path) {
-        ignore_missing(tokio::fs::remove_file(old).await)?;
-    }
     Ok(PickedArt {
         path: path.to_string_lossy().into_owned(),
         artist,
@@ -133,7 +142,18 @@ pub async fn save_pick(
         page,
         size,
         print: size.map(PrintSize::of),
+        version: row.pick.as_ref().map_or(0, |pick| pick.version) + 1,
     })
+}
+
+/// Deletes the file of `unused`, which isn't a row's pick any more, or never
+/// became it, unless `kept` is the same file. One that can't be deleted, because
+/// another program has it open, only stays behind.
+pub async fn discard(unused: &PickedArt, kept: Option<&PickedArt>) {
+    let path = Path::new(&unused.path);
+    if !kept.is_some_and(|kept| same_file(path, Path::new(&kept.path))) {
+        let _ = tokio::fs::remove_file(path).await;
+    }
 }
 
 /// The row's pick, credited to `artist`, and its file renamed to match.
@@ -149,7 +169,11 @@ pub async fn credit(settings: &Settings, row: &BoardRow, artist: &str) -> Result
     let extension = old.extension().unwrap_or_default().to_string_lossy();
     let path = path_for(settings, dir, face, artist, &extension, Some(&old));
     if path != old {
-        ignore_missing(tokio::fs::rename(&old, &path).await)?;
+        match tokio::fs::rename(&old, &path).await {
+            // A file the user moved or deleted is theirs to miss.
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
     }
     Ok(PickedArt {
         path: path.to_string_lossy().into_owned(),
@@ -164,21 +188,14 @@ fn face_of(row: &BoardRow) -> Result<&RowFace> {
         .ok_or_else(|| Error::Other(format!("No card is called {}, so it can't have art", row.name)))
 }
 
-/// A file the user moved or deleted is theirs to miss.
-fn ignore_missing(result: std::io::Result<()>) -> Result<()> {
-    match result {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
-        _ => Ok(()),
-    }
+fn folder(settings: &Settings, board: &Board) -> PathBuf {
+    output_dir_for(Some(&board.title), settings).join(FOLDER)
 }
 
-fn folder(settings: &Settings, board: &Board) -> PathBuf {
-    let dir = output_dir_for(Some(&board.title), settings);
-    if settings.source_folders {
-        dir.join(FOLDER)
-    } else {
-        dir
-    }
+/// Whether both paths lead to one file: on Windows and macOS, `jane.png` and
+/// `Jane.png` do.
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Where the face's art by `artist` goes: never over a file but `old`, the
@@ -201,7 +218,8 @@ fn path_for(
             number: &face.number,
         },
     );
-    let overwrite = old == Some(dir.join(format!("{stem}.{extension}")).as_path());
+    let wanted = dir.join(format!("{stem}.{extension}"));
+    let overwrite = old.is_some_and(|old| same_file(old, &wanted));
     PathReserver::default().reserve(dir, &stem, extension, overwrite)
 }
 
@@ -264,7 +282,8 @@ mod tests {
             output_dir: dir.join("out").to_string_lossy().into_owned(),
             naming: "NAME (ARTIST) [SET] {NUMBER}".into(),
             list_folders: true,
-            source_folders: true,
+            // A pick has a folder of its own even so.
+            source_folders: false,
             // A run may replace files of the same name; a pick doesn't.
             overwrite: true,
             ..Settings::default()
@@ -324,7 +343,20 @@ mod tests {
         assert_eq!(pick.path, path("Sol Ring (Unknown Artist) [TRC] {499}.png"));
         assert_eq!(pick.artist, "");
         assert_eq!(pick.print.unwrap().quality, PrintQuality::Small);
-        assert!(!Path::new(&row.pick.unwrap().path).exists());
+        assert_eq!((row.pick.as_ref().unwrap().version, pick.version), (1, 2));
+        // The old one is there until the board is saved.
+        let old = row.pick.replace(pick.clone()).unwrap();
+        assert!(Path::new(&old.path).exists());
+        discard(&old, Some(&pick)).await;
+        assert!(!Path::new(&old.path).exists() && Path::new(&pick.path).exists());
+
+        // The next can have its name, and is told apart by its version.
+        let again = save_pick(&settings, &board, &row, &first, "https://cdn.example.com/1.png", None)
+            .await
+            .unwrap();
+        assert_eq!((&again.path, again.version), (&pick.path, 3));
+        discard(&pick, Some(&again)).await;
+        assert!(Path::new(&again.path).exists());
 
         row.pick = Some(pick.clone());
         let credited = credit(&settings, &row, " Mary Major ").await.unwrap();
@@ -334,6 +366,10 @@ mod tests {
         // Credited to the same artist again, it keeps its name.
         row.pick = Some(credited.clone());
         assert_eq!(credit(&settings, &row, "Mary Major").await.unwrap(), credited);
+        // With only the capitals changed too, though the name is taken: by itself.
+        let capitals = credit(&settings, &row, "mary major").await.unwrap();
+        assert_eq!(capitals.path, path("Sol Ring (mary major) [TRC] {499}.png"));
+        assert!(Path::new(&capitals.path).exists());
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
     }
 
@@ -377,6 +413,28 @@ mod tests {
                 .unwrap();
             assert_eq!(pick.artist, artist);
         }
+    }
+
+    #[tokio::test]
+    async fn doesnt_take_a_search_for_a_pictures_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, board) = setup(dir.path());
+        let image = png(dir.path(), "a.png", 10, 10);
+        let search = "https://www.google.com/search?udm=2&q=Triforce";
+        let pick = save_pick(
+            &settings,
+            &board,
+            &row(),
+            &image,
+            "https://example.com/a.png",
+            Some(search),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (pick.page, pick.url.as_deref()),
+            (None, Some("https://example.com/a.png"))
+        );
     }
 
     #[test]

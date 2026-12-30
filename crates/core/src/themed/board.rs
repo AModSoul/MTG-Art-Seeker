@@ -22,7 +22,7 @@ use crate::{
     faces::plan_faces,
     http::Http,
     scryfall::{self, Identifier},
-    settings::{default_settings_path, Printing, Settings},
+    settings::{default_settings_path, Printing, Settings, SourceMode},
     Error, Result,
 };
 
@@ -99,41 +99,66 @@ impl BoardRow {
             self.wishes = wishes;
         }
     }
+
+    /// Makes `art` the row's, even if it was to keep Magic's own.
+    pub fn choose(&mut self, art: PickedArt) {
+        self.pick = Some(art);
+        if self.idea == Idea::KeepOriginal {
+            self.idea = Idea::Undecided;
+        }
+    }
+
+    /// The art picked for it, unless it keeps Magic's own after all: the pick
+    /// is then only kept in case the user changes their mind.
+    pub fn art(&self) -> Option<&PickedArt> {
+        self.pick.as_ref().filter(|_| self.idea != Idea::KeepOriginal)
+    }
 }
 
 /// Starts a board from `list`, with each card's printing looked up: in the
 /// card data, and what that doesn't have, on Scryfall. A card neither knows
-/// keeps its row.
-pub async fn build(http: &Http, cards: Option<&CardDb>, settings: &Settings, list: WishList) -> Board {
-    let found = look_up(http, cards, settings, &list.cards).await;
+/// keeps its row. Fails if Scryfall can't be asked, since every such card would
+/// look unknown.
+pub async fn build(http: &Http, cards: Option<&CardDb>, settings: &Settings, list: WishList) -> Result<Board> {
+    let found = look_up(http, cards, settings, &list.cards).await?;
     let rows = list
         .cards
         .into_iter()
         .zip(found)
         .zip(0..)
-        .flat_map(|((card, printing), index)| rows_for(index, card, printing.as_ref(), settings))
+        .flat_map(|((card, printing), index)| rows_for(index, card, printing.as_ref()))
         .collect();
-    Board {
+    Ok(Board {
         id: new_id(),
         title: list.title,
         theme: list.theme,
         rows,
-    }
+    })
 }
 
 /// The printing of each of `wanted`, in order.
-async fn look_up(http: &Http, cards: Option<&CardDb>, settings: &Settings, wanted: &[WishCard]) -> Vec<Option<Card>> {
+async fn look_up(
+    http: &Http,
+    cards: Option<&CardDb>,
+    settings: &Settings,
+    wanted: &[WishCard],
+) -> Result<Vec<Option<Card>>> {
     let mut found: Vec<Option<Card>> = wanted.iter().map(|card| find_local(cards?, settings, card)).collect();
     let missing: Vec<usize> = (0..wanted.len()).filter(|&at| found[at].is_none()).collect();
     let ids: Vec<Identifier> = missing.iter().map(|&at| identifier(&wanted[at])).collect();
     for (&at, card) in missing.iter().zip(scryfall::collection(http, &ids).await) {
         found[at] = match card {
             Some(card) => Some(card),
-            // Maybe a misspelling, or a set that doesn't have it.
-            None => scryfall::named_fuzzy(http, &wanted[at].name, None).await.ok().flatten(),
+            // Maybe a misspelling, or a set that doesn't have it; or the
+            // request for them all failed, and then this one says why.
+            None => match scryfall::named_fuzzy(http, &wanted[at].name, None).await {
+                // Scryfall's answer to what can't be a name.
+                Err(Error::Status { status: 400 | 422, .. }) => None,
+                card => card?,
+            },
         };
     }
-    found
+    Ok(found)
 }
 
 fn find_local(cards: &CardDb, settings: &Settings, wanted: &WishCard) -> Option<Card> {
@@ -170,9 +195,14 @@ fn is_reversible(card: &Card) -> bool {
 
 /// A row for each of the card's pictures. When its nickname names both faces
 /// (`Skull Kid // Majora's Wrath`), each row gets its own.
-fn rows_for(index: u32, card: WishCard, printing: Option<&Card>, settings: &Settings) -> Vec<BoardRow> {
+fn rows_for(index: u32, card: WishCard, printing: Option<&Card>) -> Vec<BoardRow> {
+    // A split card's halves each get art here, wherever a run gets Magic's.
+    let settings = Settings {
+        sources: SourceMode::MtgpicsThenScryfall,
+        ..Settings::default()
+    };
     let faces: Vec<Option<RowFace>> = match printing {
-        Some(printing) => plan_faces(printing, settings)
+        Some(printing) => plan_faces(printing, &settings)
             .into_iter()
             .take(if is_reversible(printing) { 1 } else { usize::MAX })
             .map(|face| {
@@ -190,7 +220,10 @@ fn rows_for(index: u32, card: WishCard, printing: Option<&Card>, settings: &Sett
     let nicknames: Vec<&str> = card.nickname.split(" // ").collect();
     let own_nickname = faces.len() > 1 && nicknames.len() == faces.len();
     // Wishes the list spelled out are for the whole card.
-    let own_wishes = own_nickname && card.wishes == wishes_of(&card.nickname);
+    let named = |wishes: &[Wish], name: &str| wishes.iter().any(|wish| wish.name.eq_ignore_ascii_case(name));
+    let both = wishes_of(&card.nickname);
+    let own_wishes =
+        own_nickname && card.wishes.len() == both.len() && card.wishes.iter().all(|wish| named(&both, &wish.name));
     faces
         .into_iter()
         .enumerate()
@@ -208,7 +241,9 @@ fn rows_for(index: u32, card: WishCard, printing: Option<&Card>, settings: &Sett
             from: card.from.clone(),
             idea: card.idea,
             wishes: if own_wishes {
-                wishes_of(nicknames[at])
+                let own = wishes_of(nicknames[at]);
+                let wishes = card.wishes.iter().filter(|wish| named(&own, &wish.name));
+                wishes.cloned().collect()
             } else {
                 card.wishes.clone()
             },
@@ -226,7 +261,7 @@ impl Board {
     pub fn saved_files(&self) -> Vec<Vec<SavedFile>> {
         let mut jobs: Vec<(u32, Vec<SavedFile>)> = Vec::new();
         for row in &self.rows {
-            let (Some(face), Some(pick)) = (&row.face, &row.pick) else {
+            let (Some(face), Some(pick)) = (&row.face, row.art()) else {
                 continue;
             };
             let file = SavedFile {
@@ -258,7 +293,7 @@ impl Board {
     pub fn credits(&self) -> String {
         let mut credits = String::new();
         for row in &self.rows {
-            let Some(pick) = &row.pick else { continue };
+            let Some(pick) = row.art() else { continue };
             credits += row.face.as_ref().map_or(&row.name, |face| &face.name);
             if !row.nickname.is_empty() {
                 credits += &format!(" as {}", row.nickname);
@@ -322,7 +357,7 @@ impl Boards {
                     changed,
                     BoardSummary {
                         rows: count(board.rows.len()),
-                        picked: count(board.rows.iter().filter(|row| row.pick.is_some()).count()),
+                        picked: count(board.rows.iter().filter(|row| row.art().is_some()).count()),
                         id: board.id,
                         title: board.title,
                     },
@@ -370,7 +405,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::imagesize::ImageSize;
+    use crate::{imagesize::ImageSize, themed::wishlist::WishKind};
 
     fn printing(name: &str, faces: &[&str]) -> Card {
         let faces: Vec<_> = faces
@@ -399,7 +434,7 @@ mod tests {
     }
 
     fn rows(card: WishCard, printing: Option<&Card>) -> Vec<BoardRow> {
-        rows_for(0, card, printing, &Settings::default())
+        rows_for(0, card, printing)
     }
 
     fn picked(mut row: BoardRow, artist: &str) -> BoardRow {
@@ -413,6 +448,7 @@ mod tests {
                 height: 2200,
             }),
             print: None,
+            version: 1,
         });
         row
     }
@@ -436,6 +472,35 @@ mod tests {
         assert_eq!((got[1].0, got[1].1), ("Majora's Wrath", "Majora's Wrath"));
         assert_eq!((got[1].2.name.as_str(), got[1].2.index), ("Ruin", 1));
         assert_eq!((got[1].2.set.as_str(), got[1].2.number.as_str()), ("FIN", "221"));
+    }
+
+    #[test]
+    fn gives_each_face_what_the_list_says_of_its_wish() {
+        let kefka = printing("Kefka // Ruin", &["Kefka", "Ruin"]);
+        let mut card = wish("Kefka // Ruin", "Skull Kid // Majora's Wrath");
+        for wish in &mut card.wishes {
+            wish.kind = Some(WishKind::Character);
+        }
+        let wishes: Vec<_> = rows(card.clone(), Some(&kefka))
+            .into_iter()
+            .map(|row| row.wishes)
+            .collect();
+        assert_eq!(wishes, [[card.wishes[0].clone()], [card.wishes[1].clone()]]);
+    }
+
+    #[test]
+    fn needs_a_picture_for_each_half_of_a_split_card() {
+        let fire = Card {
+            layout: "split".into(),
+            illustration_id: Some("art".into()),
+            ..printing("Fire // Ice", &["Fire", "Ice"])
+        };
+        let rows = rows(wish("Fire // Ice", "Din's Fire // Ice Arrow"), Some(&fire));
+        let halves: Vec<_> = rows
+            .iter()
+            .map(|row| (row.nickname.as_str(), row.face.as_ref().unwrap().split_half))
+            .collect();
+        assert_eq!(halves, [("Din's Fire", true), ("Ice Arrow", true)]);
     }
 
     #[test]
@@ -499,16 +564,16 @@ mod tests {
     fn hands_over_and_credits_only_what_was_picked() {
         let kefka = printing("Kefka // Ruin", &["Kefka", "Ruin"]);
         let ring = printing("Sol Ring", &[]);
-        let settings = Settings::default();
-        let mut all: Vec<BoardRow> = rows_for(0, wish("Kefka // Ruin", "Kid // Wrath"), Some(&kefka), &settings)
+        let mut all: Vec<BoardRow> = rows_for(0, wish("Kefka // Ruin", "Kid // Wrath"), Some(&kefka))
             .into_iter()
             .map(|row| picked(row, "Jane Doe"))
             .collect();
-        all.extend(rows_for(1, wish("Forest", "Lost Woods"), Some(&ring), &settings));
-        all.push(picked(
-            rows_for(2, wish("Sol Ring", ""), Some(&ring), &settings).remove(0),
-            "",
-        ));
+        all.extend(rows_for(1, wish("Forest", "Lost Woods"), Some(&ring)));
+        all.push(picked(rows_for(2, wish("Sol Ring", ""), Some(&ring)).remove(0), ""));
+        // Picked, and then not wanted after all.
+        let mut swamp = picked(rows_for(3, wish("Swamp", ""), Some(&ring)).remove(0), "Jane Doe");
+        swamp.idea = Idea::KeepOriginal;
+        all.push(swamp.clone());
         let board = Board {
             rows: all,
             ..Board::default()
@@ -523,6 +588,10 @@ mod tests {
              Ruin as Wrath: Jane Doe, https://example.com/art/1\n\
              Sol Ring: artist unknown, https://example.com/art/1\n"
         );
+        // Art saved for it since is wanted.
+        let art = swamp.pick.clone().unwrap();
+        swamp.choose(art.clone());
+        assert_eq!((swamp.art(), swamp.idea), (Some(&art), Idea::Undecided));
     }
 
     #[test]

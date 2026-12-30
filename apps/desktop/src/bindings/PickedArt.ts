@@ -16,7 +16,7 @@ export type PickedArt = {
    */
   url: string | null;
   /**
-   * The page it was on.
+   * The page it was on, unless that was a search.
    */
   page: string | null;
   size: ImageSize | null;
@@ -24,4 +24,9 @@ export type PickedArt = {
    * How it would print; `None` if its size couldn't be read.
    */
   print: PrintSize | null;
+  /**
+   * Which of the row's picks it is, from 1. A new one can take the path of
+   * the last, so the path doesn't tell them apart.
+   */
+  version: number;
 };

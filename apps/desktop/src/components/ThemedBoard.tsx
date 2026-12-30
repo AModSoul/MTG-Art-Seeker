@@ -64,6 +64,11 @@ const SITES: Option<ThemedSite>[] = [
 
 type Filter = "find" | "picked" | "all";
 
+/** The art picked for a row, unless it keeps Magic's own after all. */
+function artOf(row: BoardRow): PickedArt | null {
+  return row.idea === "keepOriginal" ? null : row.pick;
+}
+
 /** Whether a row still needs art. */
 function isWanting(row: BoardRow): boolean {
   return row.pick === null && row.idea !== "keepOriginal";
@@ -74,7 +79,7 @@ export function ThemedBoard({ board }: { board: Board }) {
   const [filter, setFilter] = useState<Filter>("all");
   const sending = useCardAnvil((state) => state.sending > 0);
   const wanting = board.rows.filter(isWanting).length;
-  const picked = board.rows.filter((row) => row.pick !== null).length;
+  const picked = board.rows.filter((row) => artOf(row) !== null).length;
   const filters: Option<Filter>[] = [
     { value: "all", label: `All ${board.rows.length}` },
     { value: "find", label: `To find ${wanting}` },
@@ -84,7 +89,7 @@ export function ThemedBoard({ board }: { board: Board }) {
   const rows = board.rows
     .map((row, at) => ({ row, at }))
     .filter(
-      ({ row }) => filter === "all" || (filter === "find" ? isWanting(row) : row.pick !== null),
+      ({ row }) => filter === "all" || (filter === "find" ? isWanting(row) : artOf(row) !== null),
     );
 
   return (
@@ -154,9 +159,10 @@ export function ThemedBoard({ board }: { board: Board }) {
 function ThemedRow({ row, at }: { row: BoardRow; at: number }) {
   const card = row.face?.name ?? row.name;
   const name = row.nickname || card;
+  const art = artOf(row);
   return (
     <Flex as="li" gap="4" px="5" py="3" borderBottomWidth="1px" align="start">
-      <Art row={row} name={name} />
+      <Art art={art} name={name} />
       <Stack gap="1" w="72" flexShrink="0" minW="0">
         <Text fontWeight="medium">{name}</Text>
         <Text fontSize="sm" color="fg.muted">
@@ -184,7 +190,7 @@ function ThemedRow({ row, at }: { row: BoardRow; at: number }) {
         ) : (
           <Search row={row} at={at} name={name} />
         )}
-        {row.pick && <Picked key={row.pick.path} pick={row.pick} at={at} name={name} />}
+        {art && <Picked key={art.version} pick={art} at={at} name={name} />}
         {row.notes && (
           <Text fontSize="sm" color="fg.muted" lineClamp={3} whiteSpace="pre-line">
             {row.notes}
@@ -196,12 +202,13 @@ function ThemedRow({ row, at }: { row: BoardRow; at: number }) {
   );
 }
 
-function Art({ row, name }: { row: BoardRow; name: string }) {
+function Art({ art, name }: { art: PickedArt | null; name: string }) {
   return (
     <Center w="36" h="24" flexShrink="0" rounded="md" overflow="hidden" bg="bg.subtle">
-      {row.pick ? (
+      {art ? (
         <Image
-          src={convertFileSrc(row.pick.path)}
+          // A new pick can take the last one's path, which would show the last one still.
+          src={`${convertFileSrc(art.path)}?${art.version}`}
           alt={`The art picked for ${name}`}
           w="full"
           h="full"
@@ -301,7 +308,7 @@ function Picked({ pick, at, name }: { pick: PickedArt; at: number; name: string 
   const quality = pick.print && QUALITY[pick.print.quality];
 
   function save() {
-    if (artist.trim() !== pick.artist) void creditRow(at, artist);
+    if (artist.trim() !== pick.artist) creditRow(at, artist);
   }
 
   return (
@@ -330,6 +337,11 @@ function Picked({ pick, at, name }: { pick: PickedArt; at: number; name: string 
           </Badge>
         </Tooltip>
       )}
+      {!pick.page && (
+        <Text fontSize="sm" color="fg.muted">
+          Its page isn't known
+        </Text>
+      )}
     </HStack>
   );
 }
@@ -344,7 +356,7 @@ async function reveal(path: string) {
 
 /** What else can be done with a row. */
 function RowMenu({ row, at, name }: { row: BoardRow; at: number; name: string }) {
-  const { pick } = row;
+  const pick = artOf(row);
   const keepsOriginal = row.idea === "keepOriginal";
 
   return (

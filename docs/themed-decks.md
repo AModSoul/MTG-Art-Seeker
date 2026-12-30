@@ -39,17 +39,19 @@ Three ways in, all read by the core (`crates/core/src/themed/wishlist.rs`):
 
 ### Spreadsheet columns
 
-Only the card's name is required. A header is matched by the words in it, in any case:
+Only the card's name is required. A header is matched by the words in it, in any case. Where two
+match, the one that can't mean something else wins: `Reskin Name` over `Reskin`, `Game` over
+`Game Plan`.
 
 | Column      | Header has                                    | Example                         |
 | ----------- | --------------------------------------------- | ------------------------------- |
 | Card name   | `card name`, or is `card` or `name`           | `Sol Ring`                      |
 | Quantity    | `qty`, `quantity`, `count`                    | `1`                             |
 | Set, number | is `set` or `set code`; is `collector number` | `TRC`, `499`                    |
-| Nickname    | `nickname`, `reskin`, `flavor name`           | `The Triforce`                  |
+| Nickname    | `nickname`, `reskin…`, `flavor name`          | `The Triforce`                  |
 | Kind        | is `kind`                                     | `item`                          |
 | From        | `game`, `lore`, `episode`, `book`             | `Ocarina of Time`               |
-| Idea        | `flavor status`, `idea`, or is `status`       | `Locked`, `Draft`, `Needs Idea` |
+| Idea        | `flavor status`, or is `idea` or `status`     | `Locked`, `Draft`, `Needs Idea` |
 | Notes       | `art concept`, `art notes`, `art idea`        | `Gold, on black`                |
 | Link        | `art source`, `art link`, or is `link`        | `https://…`                     |
 | Artist      | `artist`                                      | `Jane Doe`                      |
@@ -57,6 +59,8 @@ Only the card's name is required. A header is matched by the words in it, in any
 A nickname is read as the things to look for: `Morpha / Gyorg` is two wishes, `Sage of Light (Rauru)`
 is another two, and `Ganondorf, King of Evil` looks for `Ganondorf`. A double-faced card whose nickname also has `//`
 gives each face its own.
+
+A file can be UTF-8, UTF-16 or, for Excel's plain CSV, in the encoding of the computer's language.
 
 ### JSON
 
@@ -96,7 +100,7 @@ gives each face its own.
 A wish list becomes a **board**: a row for each face that needs art. A row has its printing, its
 wishes and the picture picked for it. Each printing is looked up in the card data first, then on
 Scryfall, like any other. A name neither knows is kept on the board and marked, so one typo doesn't
-lose a row.
+lose a row. If Scryfall can't be asked, no board is made: every name would look like a typo.
 
 A deck takes days to fill, so a board is kept: one JSON file each in the `themed` folder beside the
 settings. It's saved after every change.
@@ -125,7 +129,8 @@ leak into ordinary runs:
 
 - It's saved by `themed::save`, never `manual::import`.
 - It's **never written to the history**. A later ordinary run of the same card must not get it.
-- It goes in a `themed` source folder, and never takes the place of a file the board didn't save.
+- It goes in a `themed` folder, even with source folders off, so a run can't replace it. It never
+  takes the place of a file the board didn't save.
 
 What is checked: that it's a JPEG, PNG or WebP; and its size, against a normal card's art box at
 1200 DPI (2512 × 1839 pixels, from Card Anvil's M15 frame). After cropping to fill the box:
@@ -137,7 +142,12 @@ What is checked: that it's a JPEG, PNG or WebP; and its size, against a normal c
 | Under 300 DPI  | Small: look for a larger copy, or enlarge it |
 
 The artist is read from the page's address where that names them (DeviantArt, a subdomain of
-ArtStation, X, Bluesky), and the user can always change it. The file is then renamed to match.
+ArtStation, X, Bluesky), and the user can always change it. The file is then renamed to match. A
+page of search results isn't kept as the picture's page: the row says its page isn't known, and the
+credits give the image's own address.
+
+A row set to keep Magic's own art after a picture was picked keeps the pick in case the user changes
+their mind, but it isn't shown, counted, credited or sent.
 
 ### Sending it on
 

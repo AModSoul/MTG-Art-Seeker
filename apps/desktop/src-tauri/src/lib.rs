@@ -756,6 +756,7 @@ async fn send_to_card_anvil(
     jobs: Option<Vec<u32>>,
     settings: Settings,
 ) -> CommandResult<CardAnvilSend> {
+    let sending = state.card_anvil_sending.lock().await;
     let (files, scryfall_image, title) = {
         let records = lock(&state.records);
         let record = records
@@ -777,6 +778,7 @@ async fn send_to_card_anvil(
     }
     send_files(
         &state,
+        &sending,
         &files,
         scryfall_image,
         title.as_deref(),
@@ -786,16 +788,17 @@ async fn send_to_card_anvil(
 }
 
 /// Sends each job's `files` to Card Anvil: the one at `chosen`, or the
-/// installed one.
+/// installed one. One send at a time, as each waits to hear whether Card Anvil
+/// took it: `_sending` is the guard of `AppState::card_anvil_sending`, taken
+/// before `files` were read, so none is out of date by the time it's sent.
 async fn send_files(
     state: &AppState,
+    _sending: &tokio::sync::MutexGuard<'_, ()>,
     files: &[Vec<SavedFile>],
     scryfall_image: ScryfallImage,
     title: Option<&str>,
     chosen: Option<String>,
 ) -> CommandResult<CardAnvilSend> {
-    // One at a time: each waits to hear whether Card Anvil took it.
-    let _sending = state.card_anvil_sending.lock().await;
     let manifest = card_anvil::manifest(
         files,
         title,

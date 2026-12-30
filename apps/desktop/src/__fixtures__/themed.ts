@@ -36,6 +36,7 @@ export const pickedRow: BoardRow = {
     page: "https://example.com/art/castle",
     size: { width: 3840, height: 2160 },
     print: { dpi: 1409, quality: "good" },
+    version: 1,
   },
 };
 
@@ -59,6 +60,7 @@ export const smallRow: BoardRow = {
     page: null,
     size: { width: 600, height: 400 },
     print: { dpi: 261, quality: "small" },
+    version: 1,
   },
 };
 

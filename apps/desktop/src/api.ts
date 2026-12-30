@@ -101,9 +101,10 @@ export const api = {
   /** The themed decks the user has, the last changed first. */
   listBoards: () => invoke<BoardSummary[]>("list_boards"),
   /** Starts a themed deck from a wish list: a spreadsheet's cells, JSON or a card list. A
-   * `title` or `theme` left blank is the list's own. */
-  createBoard: (text: string, title: string, theme: Theme, settings: Settings) =>
-    invoke<Board>("create_board", { text, title, theme, settings }),
+   * `title` or `theme` left blank is the list's own, and without one of those either, the
+   * title is `fileName`. */
+  createBoard: (text: string, title: string, fileName: string, theme: Theme, settings: Settings) =>
+    invoke<Board>("create_board", { text, title, fileName, theme, settings }),
   openBoard: (id: string) => invoke<Board>("open_board", { id }),
   /** Forgets a themed deck; its art stays. */
   deleteBoard: (id: string) => invoke<void>("delete_board", { id }),

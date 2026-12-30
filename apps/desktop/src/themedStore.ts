@@ -41,15 +41,21 @@ export async function loadBoards() {
   }
 }
 
-/** Starts a themed deck from the wish list `text`, and opens it. Whether it did. */
-export async function createBoard(text: string, title: string, theme: Theme): Promise<boolean> {
+/** Starts a themed deck from the wish list `text`, and opens it. Whether it did. `fileName`,
+ * of the file `text` is from, is its title if neither the user nor the list gave one. */
+export async function createBoard(
+  text: string,
+  title: string,
+  fileName: string,
+  theme: Theme,
+): Promise<boolean> {
   const { settings } = useSettings.getState();
   if (!settings) return false;
   try {
-    useThemed.setState({ board: await api.createBoard(text, title, theme, settings) });
+    useThemed.setState({ board: await api.createBoard(text, title, fileName, theme, settings) });
     return true;
   } catch (error) {
-    showError("Couldn't read the list", error);
+    showError("Couldn't start the deck", error);
     return false;
   }
 }
@@ -95,7 +101,14 @@ export async function editRow(at: number, edit: RowEdit) {
   }
 }
 
-export async function creditRow(at: number, artist: string) {
+/** Settles once every artist typed so far is saved. */
+let crediting: Promise<unknown> = Promise.resolve();
+
+export function creditRow(at: number, artist: string) {
+  crediting = Promise.all([crediting, saveCredit(at, artist)]);
+}
+
+async function saveCredit(at: number, artist: string) {
   const { board } = useThemed.getState();
   const { settings } = useSettings.getState();
   if (!board || !settings) return;
@@ -136,10 +149,12 @@ export async function openBoardPage(at: number) {
   }
 }
 
-/** Copies who made each picture and where it's from. */
+/** Copies who made each picture and where it's from: with the artist that clicking the button,
+ * and so leaving the field, has only now begun to save. */
 export async function copyCredits() {
   const { board } = useThemed.getState();
   if (!board) return;
+  await crediting;
   try {
     await navigator.clipboard.writeText(await api.boardCredits(board.id));
     showSuccess("Copied the credits");
@@ -152,7 +167,11 @@ export async function sendBoard() {
   const { board } = useThemed.getState();
   if (!board) return;
   await send(
-    (settings) => api.sendBoardToCardAnvil(board.id, settings),
+    // Waited for in here, where the button already shows it's sending.
+    async (settings) => {
+      await crediting;
+      return api.sendBoardToCardAnvil(board.id, settings);
+    },
     "Split the deck's list in two, and send each.",
   );
 }

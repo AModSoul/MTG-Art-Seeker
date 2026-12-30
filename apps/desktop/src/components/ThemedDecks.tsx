@@ -69,6 +69,7 @@ export function ThemedDecks() {
 function NewDeck() {
   const [text, setText] = useState("");
   const [title, setTitle] = useState("");
+  const [fileName, setFileName] = useState("");
   const [theme, setTheme] = useState("");
   const [search, setSearch] = useState("");
   const [starting, setStarting] = useState(false);
@@ -85,7 +86,7 @@ function NewDeck() {
     try {
       const file = await api.readCardList(path);
       setText(file.text);
-      setTitle(file.name);
+      setFileName(file.name);
     } catch (error) {
       showError("Couldn't open the list", error);
     }
@@ -94,9 +95,8 @@ function NewDeck() {
   async function start() {
     setStarting(true);
     // Once it has, the deck is shown in this form's place.
-    if (!(await createBoard(text, title, { name: theme.trim(), search: search.trim() }))) {
-      setStarting(false);
-    }
+    const named = { name: theme.trim(), search: search.trim() };
+    if (!(await createBoard(text, title, fileName, named))) setStarting(false);
   }
 
   return (
@@ -124,7 +124,14 @@ function NewDeck() {
           placeholder="zelda"
         />
       </Field>
-      <Field label="Deck's name">
+      <Field
+        label="Deck's name"
+        helperText={
+          fileName
+            ? `If blank, the name in the list, or else its file's: ${fileName}.`
+            : "If blank, the name in the list."
+        }
+      >
         <Input
           value={title}
           onChange={(event) => setTitle(event.target.value)}
@@ -134,7 +141,11 @@ function NewDeck() {
       <Field label="Cards">
         <Textarea
           value={text}
-          onChange={(event) => setText(event.target.value)}
+          onChange={(event) => {
+            setText(event.target.value);
+            // Emptied to paste another list, which isn't that file's.
+            if (!event.target.value) setFileName("");
+          }}
           placeholder={LIST_PLACEHOLDER}
           fontFamily="mono"
           fontSize="sm"

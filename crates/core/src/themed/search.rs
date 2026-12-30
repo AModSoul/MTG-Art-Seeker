@@ -111,6 +111,31 @@ pub fn search_url(site: ThemedSite, wish: &str, theme: &Theme) -> Option<Url> {
     })
 }
 
+/// Whether `page` is a list of what was found, or of everything under a tag:
+/// nowhere to find a picture again, or who made it.
+pub fn is_search(page: &str) -> bool {
+    let Ok(url) = Url::parse(page) else { return false };
+    let host = url.host_str().unwrap_or_default().trim_start_matches("www.");
+    let path: Vec<&str> = url
+        .path_segments()
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect();
+    match (host, path.as_slice()) {
+        ("artstation.com", ["search" | "channels", ..]) => true,
+        ("deviantart.com", ["search" | "tag", ..]) => true,
+        ("wallhaven.cc", ["search" | "tag" | "toplist" | "latest" | "hot" | "random", ..]) => true,
+        // In any country: `google.co.uk`.
+        (host, ["search" | "imgres", ..]) => host == "lens.google.com" || host.starts_with("google."),
+        // With or without a language: `/en/tags/…`.
+        ("pixiv.net", ["tags", ..] | [_, "tags", ..]) => true,
+        // One post is `/posts/123`.
+        ("safebooru.donmai.us" | "danbooru.donmai.us", ["posts"]) => true,
+        _ => false,
+    }
+}
+
 /// `wish` and the theme's words, unless it has them already.
 fn with_theme(wish: &str, theme: &str) -> String {
     if theme.is_empty() || wish.to_lowercase().contains(&theme.to_lowercase()) {
@@ -205,6 +230,34 @@ mod tests {
     fn leaves_out_generated_art_on_danbooru_without_a_theme() {
         let url = search_url(ThemedSite::Danbooru, "Link", &Theme::default()).unwrap();
         assert_eq!(url.query(), Some("tags=*link*+-ai-generated"));
+    }
+
+    #[test]
+    fn tells_a_search_from_a_pictures_page() {
+        for site in ThemedSite::ALL {
+            assert!(is_search(&url(site, "Hyrule Castle")), "{}", site.name());
+        }
+        for page in [
+            "https://www.google.co.uk/search?udm=2&q=art#vhid=1",
+            "https://lens.google.com/search?p=abc",
+            "https://www.pixiv.net/en/tags/zelda/artworks",
+            "https://www.deviantart.com/tag/zelda",
+            "https://wallhaven.cc/tag/1777",
+            "https://wallhaven.cc/toplist?page=2",
+        ] {
+            assert!(is_search(page), "{page}");
+        }
+        for page in [
+            "https://www.artstation.com/artwork/abc",
+            "https://www.deviantart.com/jane/art/Triforce-1",
+            "https://www.pixiv.net/en/artworks/1",
+            "https://safebooru.donmai.us/posts/123?q=zelda",
+            "https://wallhaven.cc/w/abc",
+            "https://example.com/search",
+            "nonsense",
+        ] {
+            assert!(!is_search(page), "{page}");
+        }
     }
 
     #[test]

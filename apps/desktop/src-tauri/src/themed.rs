@@ -12,7 +12,7 @@ use mtg_art_core::{
     settings::{ScryfallImage, Settings},
     themed::{
         board::{self, default_boards_dir, Board, BoardRow, BoardSummary, Boards, RowEdit},
-        save::{credit, save_pick, PickedArt},
+        save::{credit, discard, save_pick, PickedArt},
         search::{search_url, ThemedSite},
         wishlist::{self, Theme},
         ThemedEvent,
@@ -141,10 +141,18 @@ async fn save(app: &AppHandle, search: &ThemedSearch, saved: &finder::Saved) -> 
     .await
     .map_err(|e| e.to_string())?;
     show(app, &pick);
+    let old = row.pick;
     let row = row_mut(&mut board, &search.at)?;
-    row.pick = Some(pick);
+    row.choose(pick.clone());
     let saved = Box::new(row.clone());
-    themed.save(&board)?;
+    let changed = themed.save(&board);
+    // The board on disk names one of the two files, and the other goes.
+    if changed.is_err() {
+        discard(&pick, old.as_ref()).await;
+    } else if let Some(old) = &old {
+        discard(old, Some(&pick)).await;
+    }
+    changed?;
     Ok(ThemedEvent::Saved {
         board: board.id,
         row: search.at.row,
@@ -210,24 +218,31 @@ pub fn list_boards(state: State<AppState>) -> Vec<BoardSummary> {
 
 /// Starts a themed deck from a wish list: a spreadsheet's cells, JSON, or a
 /// card list. `title` and `theme`, where the user gave them, come before
-/// the list's own.
+/// the list's own; `file_name`, of the file it was read from, is its title if
+/// nothing else is.
 #[tauri::command]
 pub async fn create_board(
     state: State<'_, AppState>,
     text: String,
     title: String,
+    file_name: String,
     theme: Theme,
     settings: Settings,
 ) -> CommandResult<Board> {
     let mut list = wishlist::read(&text).map_err(|e| e.to_string())?;
-    if !title.trim().is_empty() {
-        title.trim().clone_into(&mut list.title);
-    }
+    list.title = [title, list.title, file_name]
+        .iter()
+        .map(|title| title.trim())
+        .find(|title| !title.is_empty())
+        .unwrap_or_default()
+        .to_owned();
     if !theme.search_words().is_empty() {
         list.theme = theme;
     }
     let cards = state.cards.current();
-    let board = board::build(&state.http, cards.as_deref(), &settings, list).await;
+    let board = board::build(&state.http, cards.as_deref(), &settings, list)
+        .await
+        .map_err(|e| format!("Couldn't look the cards up: {e}"))?;
     state.themed.save(&board)?;
     Ok(board)
 }
@@ -278,19 +293,29 @@ pub async fn credit_board_row(
     let row = row_mut(&mut board, &at)?;
     let pick = credit(&settings, row, &artist).await.map_err(|e| e.to_string())?;
     show(&app, &pick);
-    row.pick = Some(pick);
+    let path = pick.path.clone();
+    let old = row.pick.replace(pick);
     let row = row.clone();
-    state.themed.save(&board)?;
+    if let Err(message) = state.themed.save(&board) {
+        // The board on disk still has the file's old name.
+        if let Some(old) = old.filter(|old| old.path != path) {
+            let _ = std::fs::rename(path, old.path);
+        }
+        return Err(message);
+    }
     Ok(row)
 }
 
 /// Opens `site`, in the finder window, searching for `wish` to be the art of a
 /// row. What becomes of each image the user saves there arrives on `on_event`.
+///
+/// Async because it may make the window: from a command that isn't, that stops
+/// the app for good on Windows.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn find_themed_art(
+pub async fn find_themed_art(
     app: AppHandle,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     board: String,
     row: u32,
     wish: String,
@@ -332,7 +357,8 @@ pub fn open_board_page(app: AppHandle, state: State<AppState>, board: String, ro
 
 /// Who made each picture picked for a themed deck, and where it's from.
 #[tauri::command]
-pub fn board_credits(state: State<AppState>, id: String) -> CommandResult<String> {
+pub async fn board_credits(state: State<'_, AppState>, id: String) -> CommandResult<String> {
+    let _changing = state.themed.changing.lock().await;
     Ok(state.themed.load(&id)?.credits())
 }
 
@@ -344,13 +370,18 @@ pub async fn send_board_to_card_anvil(
     id: String,
     settings: Settings,
 ) -> CommandResult<CardAnvilSend> {
-    let board = state.themed.load(&id)?;
+    let sending = state.card_anvil_sending.lock().await;
+    let board = {
+        let _changing = state.themed.changing.lock().await;
+        state.themed.load(&id)?
+    };
     let files = board.saved_files();
     if files.is_empty() {
         return Err("No art has been picked for this deck yet.".into());
     }
     send_files(
         &state,
+        &sending,
         &files,
         ScryfallImage::ArtCrop,
         Some(&board.title),

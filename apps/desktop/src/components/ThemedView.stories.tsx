@@ -41,7 +41,7 @@ export const Decks: Story = {
   },
 };
 
-/** Starting one from a file, which names it. */
+/** Starting one from a file, which names it if nothing else does. */
 export const StartsFromAFile: Story = {
   beforeEach: () => {
     mocked(open).mockResolvedValue("/home/user/Hyrule.csv");
@@ -51,10 +51,13 @@ export const StartsFromAFile: Story = {
     await userEvent.type(canvas.getByLabelText("Theme"), "The Legend of Zelda");
     await userEvent.type(canvas.getByLabelText("Word to search with"), "zelda");
     await userEvent.click(canvas.getByRole("button", { name: "Open a file…" }));
-    await waitFor(() => expect(canvas.getByLabelText("Deck's name")).toHaveValue("Hyrule"));
+    await waitFor(() => expect(canvas.getByLabelText("Cards")).toHaveValue("Card Name,Nickname"));
+    await expect(canvas.getByLabelText("Deck's name")).toHaveValue("");
+    await expect(canvas.getByText(/or else its file's: Hyrule\.$/)).toBeVisible();
     await userEvent.click(canvas.getByRole("button", { name: "Start the deck" }));
     await expect(api.createBoard).toHaveBeenCalledWith(
       "Card Name,Nickname",
+      "",
       "Hyrule",
       { name: "The Legend of Zelda", search: "zelda" },
       defaultSettings,
@@ -149,6 +152,84 @@ export const RemembersNewWords: Story = {
     await expect(api.editBoardRow).toHaveBeenCalledWith(hyrule.id, 0, {
       wishes: [{ name: "Triforce relief", kind: null, aliases: [] }, ...wantedRow.wishes],
     });
+  },
+};
+
+/** Art picked before the user chose to keep Magic's own isn't shown or counted. */
+export const KeepsMagicsArtAfterAll: Story = {
+  beforeEach: () => {
+    useThemed.setState({
+      board: { ...hyrule, rows: [{ ...pickedRow, idea: "keepOriginal" }] },
+    });
+  },
+  play: async ({ canvas }) => {
+    await expect(canvas.getByText("Keeps Magic's own art.")).toBeVisible();
+    await expect(canvas.getByText("Picked 0")).toBeVisible();
+    await expect(canvas.queryByAltText("The art picked for Hyrule Castle")).toBeNull();
+    await expect(canvas.getByRole("button", { name: "Copy credits" })).toBeDisabled();
+  },
+};
+
+/** Another picture in the place of the last, under the same file name: it's shown, with its
+ * own artist. */
+export const ReplacesArt: Story = {
+  beforeEach: () => {
+    useThemed.setState({ board: { ...hyrule, rows: [pickedRow] } });
+    mocked(api.findThemedArt).mockImplementation(
+      async (board, row, _wish, _site, _settings, onEvent) => {
+        const pick = pickedRow.pick && { ...pickedRow.pick, artist: "", version: 2 };
+        onEvent({ event: "saved", board, row, saved: { ...pickedRow, pick } });
+      },
+    );
+  },
+  play: async ({ canvas }) => {
+    const shown = () => canvas.getByAltText("The art picked for Hyrule Castle").getAttribute("src");
+    const before = shown();
+    await userEvent.click(canvas.getByRole("button", { name: "Find art for Hyrule Castle" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Google Images" }));
+    await waitFor(() => expect(shown()).not.toBe(before));
+    await expect(canvas.getByLabelText("Who made the art for Hyrule Castle")).toHaveValue("");
+  },
+};
+
+/** Copying the credits straight after typing an artist waits for that to be saved. */
+export const CopiesTheArtistJustTyped: Story = {
+  beforeEach: () => {
+    useThemed.setState({ board: { ...hyrule, rows: [pickedRow] } });
+    mocked(api.creditBoardRow).mockImplementation(async (_board, _row, artist) => {
+      await expect(api.boardCredits).not.toHaveBeenCalled();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await expect(api.boardCredits).not.toHaveBeenCalled();
+      return { ...pickedRow, pick: pickedRow.pick && { ...pickedRow.pick, artist } };
+    });
+  },
+  play: async ({ canvas }) => {
+    const artist = canvas.getByLabelText("Who made the art for Hyrule Castle");
+    await userEvent.clear(artist);
+    await userEvent.type(artist, "Mary Major");
+    await userEvent.click(canvas.getByRole("button", { name: "Copy credits" }));
+    await waitFor(() => expect(api.boardCredits).toHaveBeenCalledWith(hyrule.id));
+    await expect(artist).toHaveValue("Mary Major");
+    await expect(screen.queryByText("Couldn't save the artist")).toBeNull();
+  },
+};
+
+/** Sending the deck waits for that too, and can't be asked for twice meanwhile. */
+export const SendsTheArtistJustTyped: Story = {
+  beforeEach: () => {
+    useThemed.setState({ board: { ...hyrule, rows: [pickedRow] } });
+    mocked(api.creditBoardRow).mockImplementation(async (_board, _row, artist) => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await expect(api.sendBoardToCardAnvil).not.toHaveBeenCalled();
+      return { ...pickedRow, pick: pickedRow.pick && { ...pickedRow.pick, artist } };
+    });
+  },
+  play: async ({ canvas }) => {
+    await userEvent.type(canvas.getByLabelText("Who made the art for Hyrule Castle"), " Jr");
+    await userEvent.dblClick(canvas.getByRole("button", { name: "Send to Card Anvil" }));
+    await waitFor(() => expect(api.sendBoardToCardAnvil).toHaveBeenCalled());
+    await expect(api.sendBoardToCardAnvil).toHaveBeenCalledTimes(1);
+    await expect(screen.queryByText("Couldn't save the artist")).toBeNull();
   },
 };
 
