@@ -36,6 +36,17 @@ export function hasShape(art: FoundArt, filter: ShapeFilter): boolean {
   return filter === "any" || art.shape === filter;
 }
 
+/** What to say of a search that found nothing, when it was only for pictures of `wanted` shape or
+ * any, and what to do next. */
+export function nothingFound(wanted: ArtShape | null): { title: string; next: string } {
+  return wanted
+    ? {
+        title: `Nothing ${wanted} found`,
+        next: "Try other words or another shape, or look on a site.",
+      }
+    : { title: "Nothing found", next: "Try other words, or look on a site." };
+}
+
 /** What's known of a picture besides its size. */
 export function aboutFound(art: FoundArt): string {
   const by = art.artist ? `by ${art.artist}` : "artist not known";

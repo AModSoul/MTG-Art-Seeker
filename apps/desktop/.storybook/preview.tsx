@@ -22,7 +22,7 @@ import {
 } from "../src/appWindow.ts";
 import { useCardAnvil, useInput, useLayout, useRun, useSettings } from "../src/store.ts";
 import { system } from "../src/theme.ts";
-import { useThemed } from "../src/themedStore.ts";
+import { useThemed, useThemedLayout } from "../src/themedStore.ts";
 
 // Storybook has no Tauri backend, so every module that reaches it is mocked.
 // Each export becomes a spy; the defaults below make the app behave as if the
@@ -115,6 +115,8 @@ const preview: Preview = {
     useCardAnvil.setState(useCardAnvil.getInitialState(), true);
     useLayout.setState(useLayout.getInitialState(), true);
     useThemed.setState(useThemed.getInitialState(), true);
+    useThemedLayout.persist.clearStorage();
+    useThemedLayout.setState(useThemedLayout.getInitialState(), true);
     useSettings.setState({ ...useSettings.getInitialState(), settings: defaultSettings }, true);
   },
 };

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { persist } from "zustand/middleware";
 
 import { api } from "@/api";
 import type { ArtShape } from "@/bindings/ArtShape";
@@ -18,6 +19,7 @@ import type { WishKind } from "@/bindings/WishKind";
 import { showError, showInfo, showLoading, showSuccess, showWarning } from "@/notify";
 import { FOUND_TOAST, send, useRun, useSettings } from "@/store";
 import { shapeFor } from "@/utils/foundArt";
+import type { RowSort } from "@/utils/themedRows";
 import { toaster } from "@mtg-art/ui/toaster";
 
 // --- Themed decks: boards the Rust side keeps, a file each --------------------
@@ -34,13 +36,21 @@ interface ThemedState {
   found: Record<string, Record<number, FoundArt[]>>;
   /** The only shape each of those was looked for in, as `found` is; `null` for any. */
   foundShapes: Record<string, Record<number, ArtShape | null>>;
-  /** Where the pictures begin that were last added to a row's, for the row to show them. */
+  /** Which of those was picked for each row, as `found` is. */
+  chosen: Record<string, Record<number, ChosenArt>>;
+  /** Where the pictures begin that were last added to a row's, until they've been shown. */
   added: AddedArt | null;
   /** The search for a whole deck's art, while it goes on. */
   search: DeckSearching | null;
   /** The found pictures that have been looked at large, by their ids: `null` for one that
    * couldn't be downloaded. */
   full: Record<number, FullArt | null>;
+}
+
+interface ChosenArt {
+  id: number;
+  /** The version of the row's pick that it was saved as. With another, it's been replaced. */
+  version: number;
 }
 
 interface AddedArt {
@@ -64,10 +74,29 @@ export const useThemed = create<ThemedState>()(() => ({
   board: null,
   found: {},
   foundShapes: {},
+  chosen: {},
   added: null,
   search: null,
   full: {},
 }));
+
+/** The width the art list starts at, in pixels: two pictures side by side. */
+export const ART_LIST_WIDTH = 380;
+
+interface ThemedLayoutState {
+  /** Whether the cards are in one list, or grouped by what they show. */
+  mode: "list" | "groups";
+  sort: RowSort;
+  /** The art list's width beside the preview, in pixels. */
+  artWidth: number;
+}
+
+/** How the user likes a themed deck laid out, kept between launches. */
+export const useThemedLayout = create<ThemedLayoutState>()(
+  persist((): ThemedLayoutState => ({ mode: "list", sort: "deck", artWidth: ART_LIST_WIDTH }), {
+    name: "themed-layout",
+  }),
+);
 
 export function showThemed(shown: boolean) {
   useThemed.setState({ shown });
@@ -223,17 +252,21 @@ export async function setKind(at: number, words: string, kind: WishKind | null) 
 /** Keeps the pictures found for row `at` of deck `board`, as it was when they were looked for.
  * Whether it did: not if Safe Search was turned on while they were on their way. */
 function keepFound({ id, rows, theme }: Board, at: number, art: FoundArt[]): boolean {
+  // Where the last ones began says nothing of these.
+  const stillAdded = (added: AddedArt | null) =>
+    added?.board === id && added.row === at ? null : added;
   if (!useSettings.getState().settings?.allowNsfw && art.some(({ nsfw }) => nsfw)) {
     // They took the place of what was there, on the Rust side.
-    useThemed.setState(({ found }) => {
+    useThemed.setState(({ found, added }) => {
       const { [at]: _, ...others } = found[id] ?? {};
-      return { found: { ...found, [id]: others } };
+      return { found: { ...found, [id]: others }, added: stillAdded(added) };
     });
     return false;
   }
   const row = rows[at];
   const shape = row ? shapeFor(row, theme) : null;
-  useThemed.setState(({ found, foundShapes }) => ({
+  useThemed.setState(({ found, foundShapes, added }) => ({
+    added: stillAdded(added),
     found: { ...found, [id]: { ...found[id], [at]: art } },
     foundShapes: { ...foundShapes, [id]: { ...foundShapes[id], [at]: shape } },
   }));
@@ -374,7 +407,7 @@ export async function viewFound(at: number, id: number) {
   try {
     show(await api.viewFoundArt(board.id, at, id));
   } catch {
-    // The dialog says so, by the small picture.
+    // The preview says so, by the small picture.
     show(null);
   } finally {
     fetching.delete(id);
@@ -387,7 +420,17 @@ export async function pickFound(at: number, id: number): Promise<boolean> {
   const { settings } = useSettings.getState();
   if (!board || !settings) return false;
   try {
-    replaceRow(board.id, at, await api.pickFoundArt(board.id, at, id, settings));
+    const row = await api.pickFoundArt(board.id, at, id, settings);
+    const { pick } = row;
+    if (pick) {
+      useThemed.setState(({ chosen }) => ({
+        chosen: {
+          ...chosen,
+          [board.id]: { ...chosen[board.id], [at]: { id, version: pick.version } },
+        },
+      }));
+    }
+    replaceRow(board.id, at, row);
     return true;
   } catch (error) {
     showError("Couldn't save the picture", error);

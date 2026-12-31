@@ -122,12 +122,17 @@ list of your cards and what each should show: cells pasted from a spreadsheet wi
 `Nickname` columns, JSON ([its format](docs/themed-decks.md#json)), or a plain card list, to fill in
 as you go. **Search for all** then looks for each card's art on the theme's wikis, Danbooru's
 all-ages site, Wallhaven and Safebooru.org, and on DeviantArt for what those don't have,
-and shows small pictures to choose from. A 100-card deck takes about four minutes. The magnifier
-shows a picture large, and clicking a picture saves it, with its artist and page. Say whether a card
-shows a character, an item, a place or something else, below what to look for, and the search goes
-by it. **Find more** adds pictures the search didn't show. To get only wide pictures, for normal cards,
-or tall ones, for full-art cards, choose a shape before a search, in the deck's search options or below a card's words, or in
-the menu above the cards after one. For a card nothing suits, change the words and **Search** again, or **Look on a site**:
+and shows small pictures to choose from. A 100-card deck takes about four minutes.
+
+The deck's cards are on the left, to sort, or to group by what they show. For the card that's open,
+the pictures found are on the right, official art with a blue check mark, and the one you click is
+shown large in the middle: **Use this picture** saves it, with its artist and page. Drag the line
+between the two for more pictures side by side, up to four, or a larger preview, and double-click it
+to put it back. Say whether a card shows a character, an item, a place or something else, below what
+to look for, and the search and the groups go by it. **Find more** adds pictures the search didn't
+show. To get only wide pictures, for normal cards, or tall ones, for full-art cards, choose a shape
+before a search, in the deck's search options or below a card's words, or in the menu above the
+pictures after one. For a card nothing suits, change the words and **Search** again, or **Look on a site**:
 Google Images, ArtStation, Pixiv and others open in the app's own window, where you save an image as
 you do a larger copy.
 

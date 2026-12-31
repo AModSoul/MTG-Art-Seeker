@@ -117,9 +117,25 @@ beside the first. If Scryfall can't be asked, no board is made: every name would
 A deck takes days to fill, so a board is kept: one JSON file each in the `themed` folder beside the
 settings. It's saved after every change.
 
+### On the screen
+
+One card is open at a time, in three parts:
+
+- **The cards**, on the left: all of them, those still to find or those picked. They're in the deck's
+  order or sorted by either name or by what's left to do, in one list or in groups by what each shows,
+  which is what its first wish with a kind says. A card with pictures to choose from shows the first,
+  dimmed, until one is picked. A deck opens on the first card that needs art.
+- **The preview**, in the middle: the card's pick, or else the first picture found. The rest are an
+  arrow, or an arrow key, away. The picked art's artist is typed here.
+- **The pictures**, on the right: what to look for, and what was found, two to four side by side, as
+  they fit. The pick is among them, and first if it was saved from a site or found before.
+
+The line between the last two can be dragged. Where it is, the order and the grouping are kept in the
+window's own storage (`useThemedLayout`), not with the deck.
+
 ### Looking on a site
 
-Each row can open the **finder window** on a search for its wish. The core builds the address
+Each card can open the **finder window** on a search for its wish. The core builds the address
 (`themed::search`), as it does for a larger copy:
 
 | Site          | How it's searched                                                                                                                                                                       |
@@ -157,7 +173,7 @@ What is checked: that it's a JPEG, PNG or WebP; and its size, against a normal c
 
 The artist is read from the page's address where that names them (DeviantArt, a subdomain of
 ArtStation, X, Bluesky), and the user can always change it. The file is then renamed to match. A
-page of search results isn't kept as the picture's page: the row says its page isn't known, and the
+page of search results isn't kept as the picture's page: the preview says its page isn't known, and the
 credits give the image's own address.
 
 A row set to keep Magic's own art after a picture was picked keeps the pick in case the user changes
@@ -189,10 +205,9 @@ person's work. None is planned.
 
 ## Searching for the user
 
-The app asks the sites that allow it, and shows small pictures to choose from under each row:
+The app asks the sites that allow it, and shows small pictures to choose from beside the card:
 **Search for all** looks for every row that needs art, and **Search** for one, in the words typed
-there. `themed::find` does it. Any of them can be seen large before it's chosen, which downloads it
-whole. The one that's chosen is saved as any pick is, with the artist and page the site gave.
+there. `themed::find` does it. Only the one in the preview is downloaded whole, as it's looked at. The one that's chosen is saved as any pick is, with the artist and page the site gave.
 
 **Find more** adds what a row's search didn't show: each site's next six, then those on its next page,
 and then the web's, with a key. The first time, each site is asked again; after that, only once
@@ -215,8 +230,8 @@ picture's size, its small picture's is used. There are two ways to choose by sha
   card alone (`shape`): any other shape is left out, and
   doesn't take the place of one that fits. Danbooru and Wallhaven are asked for only that shape,
   except for square ones on Wallhaven, which has no word for them.
-- **After it**, in the menu above the board: only that shape is shown of what was found. A row says how
-  many fit, and can show the rest.
+- **After it**, in the menu above the pictures: only that shape is shown of what was found, for every
+  card, and it says how many fit. The pick is shown whatever its shape.
 
 | Site          | What's asked                                                                                                             | What it says of a picture                                   |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- |
