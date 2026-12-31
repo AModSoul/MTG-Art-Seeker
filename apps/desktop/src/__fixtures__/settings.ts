@@ -21,6 +21,7 @@ export const defaultSettings: Settings = {
   overwrite: true,
   autoSendToCardAnvil: false,
   tokens: "ask",
+  allowNsfw: false,
 };
 
 /** Card Anvil, installed where its installer puts it, and no other copy chosen. */

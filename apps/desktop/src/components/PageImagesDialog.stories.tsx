@@ -17,7 +17,6 @@ type Story = StoryObj<typeof meta>;
 /** An Instagram post's images: the art, a card scan of it, and the account's
  * banner. */
 const instagramPost: PageImages = {
-  event: "choose",
   token: 4,
   face: "Counterspell",
   images: [
@@ -87,5 +86,25 @@ export const Cancelled: Story = {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument(), {
       timeout: 3000,
     });
+  },
+};
+
+/** For a themed deck there was no art to check them against, so none has a verdict. */
+export const ForAThemedDeck: Story = {
+  beforeEach: () => {
+    useRun.setState({
+      pageImages: {
+        token: 5,
+        face: "Hyrule Castle",
+        images: instagramPost.images.map((image) => ({ ...image, doubt: null })),
+        themed: true,
+      },
+    });
+  },
+  play: async () => {
+    const dialog = await screen.findByRole("dialog", { name: "Choose the art for Hyrule Castle" });
+    await waitFor(() => expect(dialog).toBeVisible());
+    await expect(screen.queryByText("The art")).not.toBeInTheDocument();
+    await expect(screen.getByText("The images on the page, largest first.")).toBeVisible();
   },
 };

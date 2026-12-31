@@ -40,6 +40,7 @@ const SHOWN_CARD_ANVIL = "C:\\Users\\You\\AppData\\Local\\Card Anvil\\Card-Anvil
 
 const recording = () => window.screenshotRecording;
 const done = async () => {};
+const notWhileShooting = () => Promise.reject(new Error("Not while taking screenshots"));
 
 export const api: typeof realApi = {
   getSettings: async () => ({ ...recording().settings, outputDir: SHOWN_OUTPUT_DIR }),
@@ -57,16 +58,37 @@ export const api: typeof realApi = {
   cardDataStatus: async () =>
     recording().cardData ?? { updatedAt: null, cards: 0, updating: false, error: null },
   openDiscord: done,
-  sendToCardAnvil: () => Promise.reject(new Error("Not while taking screenshots")),
+  sendToCardAnvil: notWhileShooting,
   cardAnvilTaken: async () => false,
   cardAnvilStatus: async () => ({ path: SHOWN_CARD_ANVIL, chosen: false, chosenMissing: false }),
   openCardAnvilSite: done,
   confirmFoundArt: done,
   choosePageImage: done,
   artSources: async (_run, job, face) => recording().sources?.[`${job}:${face}`] ?? [],
-  saveArtFrom: () => Promise.reject(new Error("Not while taking screenshots")),
+  saveArtFrom: notWhileShooting,
   openFoundPage: done,
   findLargerCopy: done,
+  // The screenshots show no themed decks yet.
+  listBoards: async () => [],
+  createBoard: notWhileShooting,
+  openBoard: notWhileShooting,
+  deleteBoard: done,
+  editBoardRow: notWhileShooting,
+  creditBoardRow: notWhileShooting,
+  openBoardPage: done,
+  boardCredits: async () => "",
+  sendBoardToCardAnvil: notWhileShooting,
+  findThemedArt: done,
+  editBoard: notWhileShooting,
+  correctBoardCard: notWhileShooting,
+  searchBoardArt: async () => [],
+  stopBoardSearch: done,
+  turnSafeSearchOn: done,
+  searchRowArt: notWhileShooting,
+  viewFoundArt: notWhileShooting,
+  pickFoundArt: notWhileShooting,
+  openFoundArt: done,
+  openBraveKeys: done,
   // The recorded events, all at once, as a fast run would send them.
   startRun: async (_input, _settings, onEvent) => {
     setTimeout(() => recording().events.forEach(onEvent));

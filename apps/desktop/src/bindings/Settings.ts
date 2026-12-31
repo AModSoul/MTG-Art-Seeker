@@ -77,4 +77,13 @@ export type Settings = {
    * What to do with the tokens and emblems a download's cards make.
    */
   tokens: TokenImport;
+  /**
+   * The user's own key for Brave's search, which looks on the web for a themed
+   * deck's art when no other site has any.
+   */
+  braveKey?: string;
+  /**
+   * Whether a search for a themed deck's art may show what isn't safe for work.
+   */
+  allowNsfw: boolean;
 };

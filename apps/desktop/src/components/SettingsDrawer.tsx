@@ -31,6 +31,7 @@ import {
   DrawerTitle,
   DrawerTrigger,
 } from "@/components/ui/drawer";
+import { SafeSearch } from "@/components/SafeSearch";
 import { Field } from "@mtg-art/ui/field";
 import { SegmentedControl } from "@mtg-art/ui/segmented-control";
 import {
@@ -44,7 +45,13 @@ import { SkeletonText } from "@mtg-art/ui/skeleton";
 import { SwitchField } from "@mtg-art/ui/switch-field";
 import { Tooltip } from "@mtg-art/ui/tooltip";
 import { HEADER_BUTTON } from "@/layout";
-import { chooseCardAnvil, chooseOutputDir, openCardAnvilSite, useSettings } from "@/store";
+import {
+  chooseCardAnvil,
+  chooseOutputDir,
+  openBraveKeys,
+  openCardAnvilSite,
+  useSettings,
+} from "@/store";
 import { findOption, type Option } from "@/utils/options";
 
 const SOURCES: Option<SourceMode>[] = [
@@ -279,6 +286,32 @@ function SettingsForm({ settings }: { settings: Settings }) {
               options={TOKEN_IMPORTS}
               onChange={(tokens) => update({ tokens })}
             />
+          </Field>
+        </Fieldset.Content>
+      </Fieldset.Root>
+
+      <Fieldset.Root>
+        <Fieldset.Legend>Themed decks</Fieldset.Legend>
+        <Fieldset.Content>
+          <SafeSearch />
+          <Field
+            label="Brave Search key"
+            helperText="Optional. Searches the web for cards the art sites have nothing for. Brave gives you a key, and may charge you for searches."
+          >
+            <HStack w="full">
+              <Input
+                type="password"
+                autoComplete="off"
+                value={settings.braveKey ?? ""}
+                onChange={(event) => update({ braveKey: event.target.value || undefined })}
+                fontFamily="mono"
+                spellCheck={false}
+                flex="1"
+              />
+              <Button variant="outline" onClick={() => void openBraveKeys()}>
+                <LuExternalLink /> Get a key
+              </Button>
+            </HStack>
           </Field>
         </Fieldset.Content>
       </Fieldset.Root>

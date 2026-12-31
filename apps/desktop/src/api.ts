@@ -4,6 +4,10 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 
 import type { ArtSource } from "@/bindings/ArtSource";
+import type { Board } from "@/bindings/Board";
+import type { BoardEdit } from "@/bindings/BoardEdit";
+import type { BoardRow } from "@/bindings/BoardRow";
+import type { BoardSummary } from "@/bindings/BoardSummary";
 import type { CardAnvilSend } from "@/bindings/CardAnvilSend";
 import type { CardAnvilStatus } from "@/bindings/CardAnvilStatus";
 import type { CardDataStatus } from "@/bindings/CardDataStatus";
@@ -13,11 +17,18 @@ import type { FoundEvent } from "@/bindings/FoundEvent";
 import type { ListFile } from "@/bindings/ListFile";
 import type { ParsedList } from "@/bindings/ParsedList";
 import type { PresetInfo } from "@/bindings/PresetInfo";
+import type { FullArt } from "@/bindings/FullArt";
 import type { RunEvent } from "@/bindings/RunEvent";
+import type { RowArt } from "@/bindings/RowArt";
+import type { RowEdit } from "@/bindings/RowEdit";
 import type { RunInput } from "@/bindings/RunInput";
 import type { SavedFile } from "@/bindings/SavedFile";
+import type { SearchEvent } from "@/bindings/SearchEvent";
 import type { Site } from "@/bindings/Site";
 import type { Settings } from "@/bindings/Settings";
+import type { Theme } from "@/bindings/Theme";
+import type { ThemedEvent } from "@/bindings/ThemedEvent";
+import type { ThemedSite } from "@/bindings/ThemedSite";
 
 export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
@@ -89,5 +100,80 @@ export const api = {
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     channel.onmessage = onEvent;
     return invoke<number>("start_run", { input, settings, onEvent: channel });
+  },
+
+  /** The themed decks the user has, the last changed first. */
+  listBoards: () => invoke<BoardSummary[]>("list_boards"),
+  /** Starts a themed deck from a wish list: a spreadsheet's cells, JSON or a card list. A
+   * `title` or `theme` left blank is the list's own, and without one of those either, the
+   * title is `fileName`. */
+  createBoard: (text: string, title: string, fileName: string, theme: Theme, settings: Settings) =>
+    invoke<Board>("create_board", { text, title, fileName, theme, settings }),
+  openBoard: (id: string) => invoke<Board>("open_board", { id }),
+  /** Forgets a themed deck; its art stays. */
+  deleteBoard: (id: string) => invoke<void>("delete_board", { id }),
+  /** Changes a deck's title, or its theme and how it's searched for. */
+  editBoard: (id: string, edit: BoardEdit) => invoke<Board>("edit_board", { id, edit }),
+  /** Gives a row whose name no card has the card called `name`. The deck gets another row for
+   * each other face it has. */
+  correctBoardCard: (board: string, row: number, name: string, settings: Settings) =>
+    invoke<Board>("correct_board_card", { board, row, name, settings }),
+  editBoardRow: (board: string, row: number, edit: RowEdit) =>
+    invoke<BoardRow>("edit_board_row", { board, row, edit }),
+  /** Credits a row's art to `artist`, and renames its file to match. */
+  creditBoardRow: (board: string, row: number, artist: string, settings: Settings) =>
+    invoke<BoardRow>("credit_board_row", { board, row, artist, settings }),
+  openBoardPage: (board: string, row: number) => invoke<void>("open_board_page", { board, row }),
+  /** Who made each picture picked for a deck, and where it's from. */
+  boardCredits: (id: string) => invoke<string>("board_credits", { id }),
+  sendBoardToCardAnvil: (id: string, settings: Settings) =>
+    invoke<CardAnvilSend>("send_board_to_card_anvil", { id, settings }),
+
+  /** Looks for the art of every row that needs some, on the sites that let an app ask, and
+   * answers with those rows. What's found arrives on `onEvent`, ending with `finished`. */
+  searchBoardArt: (board: string, settings: Settings, onEvent: (event: SearchEvent) => void) => {
+    const channel = new Channel<SearchEvent>(onEvent);
+    return invoke<number[]>("search_board_art", { board, settings, onEvent: channel });
+  },
+  stopBoardSearch: () => invoke<void>("stop_board_search"),
+  /** Looks for `wish` to be the art of a row, on the same sites. With `more`, for what it hasn't
+   * found yet, which comes after what it has. */
+  searchRowArt: (board: string, row: number, wish: string, more: boolean, settings: Settings) =>
+    invoke<RowArt | null>("search_row_art", { board, row, wish, more, settings }),
+  /** Forgets what was found with NSFW allowed, and stops what's still looking for it. */
+  turnSafeSearchOn: () => invoke<void>("turn_safe_search_on"),
+  /** Downloads the picture `id` that was found for a row, to see it large. */
+  viewFoundArt: (board: string, row: number, id: number) =>
+    invoke<FullArt>("view_found_art", { board, row, id }),
+  /** Makes the picture `id` that was found for a row the row's art. */
+  pickFoundArt: (board: string, row: number, id: number, settings: Settings) =>
+    invoke<BoardRow>("pick_found_art", { board, row, id, settings }),
+  /** Opens the page of the picture `id` that was found for a row, in a window of its own, to
+   * save a larger copy from. */
+  openFoundArt: (
+    board: string,
+    row: number,
+    id: number,
+    settings: Settings,
+    onEvent: (event: ThemedEvent) => void,
+  ) => {
+    const channel = new Channel<ThemedEvent>(onEvent);
+    return invoke<void>("open_found_art", { board, row, id, settings, onEvent: channel });
+  },
+  /** Opens the page to get a key for Brave's search. */
+  openBraveKeys: () => invoke<void>("open_brave_keys"),
+
+  /** Opens `site`, in a window of its own, searching for `wish` to be the art of a row. What
+   * becomes of each image the user saves there arrives on `onEvent`. */
+  findThemedArt: (
+    board: string,
+    row: number,
+    wish: string,
+    site: ThemedSite,
+    settings: Settings,
+    onEvent: (event: ThemedEvent) => void,
+  ) => {
+    const channel = new Channel<ThemedEvent>(onEvent);
+    return invoke<void>("find_themed_art", { board, row, wish, site, settings, onEvent: channel });
   },
 };

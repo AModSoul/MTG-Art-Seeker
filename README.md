@@ -116,6 +116,38 @@ only when you ask, and only its images. You can sign in to a site in that window
 sites** forgets it. Whatever you save or ask about, a note in the window's corner says what came of
 it: saved, too small, a card scan, or not the art.
 
+**Themed decks.** For a deck reskinned as something else, where Sol Ring is the Triforce and Command
+Tower is Hyrule Castle, the palette button in the header opens the themed decks. Start one from a
+list of your cards and what each should show: cells pasted from a spreadsheet with `Card Name` and
+`Nickname` columns, JSON ([its format](docs/themed-decks.md#json)), or a plain card list, to fill in
+as you go. **Search for all** then looks for each card's art on the theme's wikis, Danbooru's
+all-ages site, Wallhaven and Safebooru.org, and on DeviantArt for what those don't have,
+and shows small pictures to choose from. A 100-card deck takes about four minutes.
+
+The deck's cards are on the left, to sort, or to group by what they show. For the card that's open,
+the pictures found are on the right, official art with a blue check mark, and the one you click is
+shown large in the middle: **Use this picture** saves it, with its artist and page. Drag the line
+between the two for more pictures side by side, up to four, or a larger preview, and double-click it
+to put it back. Say whether a card shows a character, an item, a place or something else, below what
+to look for, and the search and the groups go by it. **Find more** adds pictures the search didn't
+show. To get only wide pictures, for normal cards, or tall ones, for full-art cards, choose a shape
+before a search, in the deck's search options or below a card's words, or in the menu above the
+pictures after one. For a card nothing suits, change the words and **Search** again, or **Look on a site**:
+Google Images, ArtStation, Pixiv and others open in the app's own window, where you save an image as
+you do a larger copy.
+
+**Safe Search** is on until you switch it to **Allow NSFW**, under **Themed decks** in the settings,
+and confirm it. On, the app asks each art site only for what it rates as safe for work, and doesn't
+ask Bluesky, where nobody rates what's posted. It goes by the sites' own ratings, so a picture
+that's rated wrongly can still get through, and wikis aren't filtered. **Look on a site** asks
+Google, Pixiv, Danbooru and Wallhaven for the same; ArtStation and DeviantArt go by your own
+settings there. Switching it back removes the pictures found without it, but not those you picked.
+
+The deck's search options say which wikis to look in, and what to leave out. The app drops what a
+site or its poster says is generated, and says when a picture was posted, but it can't tell for you:
+look at a picture's page if you want to be sure. **Copy credits** lists who made each picture and
+where it's from. The art is its artists', for your own proxies.
+
 **Send to Card Anvil.** [Card Anvil](https://cardanvil.com) makes cards from art. When a run ends,
 **Send to Card Anvil** hands it the art the run saved, or the anvil button by a card's name sends
 just that card's (the folder button beside it shows the card's art in its folder). Card Anvil opens, or comes to the front, and asks which group of cards to put the art in,
@@ -144,6 +176,7 @@ With **Send each download to Card Anvil** on, every run that saves art is sent w
 | Folders                          | Source and layout              | a folder per card type can be added                                                                        |
 | Replace files of one name        | On                             | otherwise the new file is numbered: `Name (1).jpg`                                                         |
 | Related tokens                   | Always ask                     | or always import, or never import, the tokens and emblems a download's cards make                          |
+| Brave Search key                 | None                           | your own key, to search the web for a themed deck's cards the art sites have nothing for                   |
 | Card Anvil app                   | Found automatically            | or a copy you choose, such as a development build                                                          |
 | Send each download to Card Anvil | Off                            | when a download finishes with art saved, and wasn't cancelled                                              |
 

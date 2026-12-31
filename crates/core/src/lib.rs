@@ -26,6 +26,7 @@ pub mod scryfall;
 pub mod secret_lair;
 pub mod settings;
 pub mod text;
+pub mod themed;
 pub mod verify;
 
 pub use error::{Error, Result};

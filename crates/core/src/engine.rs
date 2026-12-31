@@ -1564,7 +1564,7 @@ impl TempFile {
         self.0.as_deref().expect("not yet kept")
     }
 
-    fn keep(mut self) {
+    pub(crate) fn keep(mut self) {
         self.0 = None;
     }
 }

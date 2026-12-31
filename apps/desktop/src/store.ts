@@ -6,6 +6,7 @@ import { api } from "@/api";
 import { windowFrame } from "@/appWindow";
 import { toaster } from "@mtg-art/ui/toaster";
 import type { ArtSource } from "@/bindings/ArtSource";
+import type { CardAnvilSend } from "@/bindings/CardAnvilSend";
 import type { DeckSummary } from "@/bindings/DeckSummary";
 import type { FoundEvent } from "@/bindings/FoundEvent";
 import type { JobInfo } from "@/bindings/JobInfo";
@@ -161,7 +162,14 @@ export type FoundDoubt = Extract<FoundEvent, { event: "doubtful" }>;
 
 /** The images of a page the user asked to find the art on, for them to choose
  * from. */
-export type PageImages = Extract<FoundEvent, { event: "choose" }>;
+export type PageImages = Pick<
+  Extract<FoundEvent, { event: "choose" }>,
+  "token" | "face" | "images"
+> & {
+  /** Whether they're for a themed deck: `face` is then what the art is for, and there was no
+   * art to check them against. */
+  themed?: boolean;
+};
 
 interface RunState {
   runId: number | null;
@@ -374,13 +382,23 @@ const GET_CARD_ANVIL: ToastAction = {
  * art, or all of it. Card Anvil opens and asks where to put it. */
 export async function sendToCardAnvil(jobs?: number[], run?: number) {
   const runId = run ?? useRun.getState().runId;
+  if (runId === null) return;
+  await send(
+    (settings) => api.sendToCardAnvil(runId, jobs ?? null, settings),
+    "Send cards one at a time instead, with the Card Anvil button on each card's row.",
+  );
+}
+
+/** Sends art to Card Anvil with `ask`, and says how it went. `tooMany` is what to do when
+ * it's more than Card Anvil takes. */
+export async function send(ask: (settings: Settings) => Promise<CardAnvilSend>, tooMany: string) {
   const { settings } = useSettings.getState();
-  if (runId === null || !settings) return;
+  if (!settings) return;
   const id = `card-anvil-${++sendToasts}`;
   useCardAnvil.setState((state) => ({ sending: state.sending + 1 }));
   showLoading("Sending the art to Card Anvil…", id);
   try {
-    const sent = await api.sendToCardAnvil(runId, jobs ?? null, settings);
+    const sent = await ask(settings);
     switch (sent.outcome) {
       case "delivered":
         showSent(sent.images, id);
@@ -410,7 +428,7 @@ export async function sendToCardAnvil(jobs?: number[], run?: number) {
       case "tooMany":
         showError(
           "Too many cards for Card Anvil",
-          `Card Anvil takes up to ${count(sent.max, "card")} at a time, and that's ${count(sent.cards, "card")}. Send cards one at a time instead, with the Card Anvil button on each card's row.`,
+          `Card Anvil takes up to ${count(sent.max, "card")} at a time, and that's ${count(sent.cards, "card")}. ${tooMany}`,
           { id },
         );
         break;
@@ -436,6 +454,15 @@ export async function openCardAnvilSite() {
     await api.openCardAnvilSite();
   } catch (error) {
     showError("Couldn't open Card Anvil's website", error);
+  }
+}
+
+/** Opens the page to get a key for Brave's search. */
+export async function openBraveKeys() {
+  try {
+    await api.openBraveKeys();
+  } catch (error) {
+    showError("Couldn't open Brave's website", error);
   }
 }
 
@@ -552,7 +579,7 @@ export async function choosePageImage(index: number | null) {
   const { pageImages } = useRun.getState();
   if (!pageImages) return;
   useRun.setState({ pageImages: null });
-  if (index !== null) showLoading(`Saving ${pageImages.face}'s art…`, FOUND_TOAST);
+  if (index !== null) showLoading(`Saving the art for ${pageImages.face}…`, FOUND_TOAST);
   try {
     await api.choosePageImage(pageImages.token, index);
   } catch (error) {
@@ -562,7 +589,7 @@ export async function choosePageImage(index: number | null) {
 
 /** The toast that says what the finder window's images came to: one at a time,
  * a spinner while they're checked and then the result. */
-const FOUND_TOAST = "found";
+export const FOUND_TOAST = "found";
 
 function onFound(event: FoundEvent) {
   switch (event.event) {

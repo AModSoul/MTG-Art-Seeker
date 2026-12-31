@@ -647,7 +647,8 @@ pub struct PageCandidate {
     pub downloaded: PathBuf,
     /// Its size in pixels, read from the file.
     pub size: ImageSize,
-    /// Why it isn't a larger copy of the art; `None` when it is.
+    /// Why it isn't a larger copy of the art; `None` when it is, or when
+    /// there was no art to check it against.
     pub doubt: Option<Doubt>,
 }
 
@@ -656,9 +657,12 @@ pub struct PageCandidate {
 /// choose from: a larger copy of the art first, then near misses (a card
 /// scan, a copy no larger), then the rest, each largest first. One that won't
 /// download, isn't a JPEG, PNG or WebP, or can't be read is left out.
+///
+/// With no `target`, for a themed deck, there's nothing to check them against:
+/// they're only ordered by size.
 pub async fn fetch_page_images(
     http: &Http,
-    target: &Target,
+    target: Option<&Target>,
     images: &[PageImage],
     page: Option<&str>,
     dir: &Path,
@@ -668,8 +672,11 @@ pub async fn fetch_page_images(
         return Ok(Vec::new());
     }
     tokio::fs::create_dir_all(dir).await?;
-    let crop = ArtCrop::fetch(http, &target.card, &target.face, dir).await?;
-    let crop = &crop;
+    let crop = match target {
+        Some(target) => Some(ArtCrop::fetch(http, &target.card, &target.face, dir).await?),
+        None => None,
+    };
+    let crop = crop.as_ref();
     let mut found: Vec<PageCandidate> = stream::iter(wanted)
         .map(|image| async move { fetch_candidate(http, crop, image, page, dir).await })
         .buffer_unordered(PAGE_DOWNLOADS)
@@ -690,7 +697,7 @@ pub async fn fetch_page_images(
 
 async fn fetch_candidate(
     http: &Http,
-    crop: &ArtCrop,
+    crop: Option<&ArtCrop>,
     image: PageImage,
     page: Option<&str>,
     dir: &Path,
@@ -706,7 +713,11 @@ async fn fetch_candidate(
         let _ = tokio::fs::remove_file(&part).await;
         return None;
     }
-    match (image_size(&downloaded, kind), crop.doubt(&downloaded).await) {
+    let doubt = match crop {
+        Some(crop) => crop.doubt(&downloaded).await,
+        None => Ok(None),
+    };
+    match (image_size(&downloaded, kind), doubt) {
         (Some(size), Ok(doubt)) => Some(PageCandidate {
             image_url: image.url,
             downloaded,

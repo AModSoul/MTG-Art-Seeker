@@ -5,6 +5,7 @@ import { progress } from "./recipes/progress.recipe";
 import { radioCard } from "./recipes/radio-card.recipe";
 import { radioGroup } from "./recipes/radio-group.recipe";
 import { segmentGroup } from "./recipes/segment-group.recipe";
+import { splitter } from "./recipes/splitter.recipe";
 import { switchRecipe } from "./recipes/switch.recipe";
 import { tabs } from "./recipes/tabs.recipe";
 import { toast } from "./recipes/toast.recipe";
@@ -78,6 +79,7 @@ export const config = defineConfig({
       radioGroup,
       radioCard,
       segmentGroup,
+      splitter,
       progress,
       tabs,
     },

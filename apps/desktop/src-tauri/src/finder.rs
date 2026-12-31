@@ -19,9 +19,10 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, MutexGuard,
     },
+    time::SystemTime,
 };
 
-use mtg_art_core::manual::PageImage;
+use mtg_art_core::{manual::PageImage, themed::find};
 use tauri::{
     menu::{Menu, MenuItem, Submenu},
     webview::{DownloadEvent, NewWindowResponse},
@@ -153,10 +154,34 @@ pub fn page_images_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
     Ok(downloads_dir(app)?.join("page"))
 }
 
+/// Where the pictures each running copy of the app found for themed decks are.
+fn all_found_art_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
+    Ok(app.path().app_cache_dir()?.join("found-art"))
+}
+
+/// Where the pictures this one found are kept while it runs, for the main window
+/// to show them. Apart from any other copy's: they're numbered the same, and may
+/// be looked through for hours.
+pub fn found_art_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
+    Ok(all_found_art_dir(app)?.join(std::process::id().to_string()))
+}
+
+/// Deletes the pictures this copy of the app found, as it closes.
+pub fn clear_found_art(app: &AppHandle) {
+    if let Ok(dir) = found_art_dir(app) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// Deletes downloads an earlier session left behind.
 pub fn clear_downloads(app: &AppHandle) {
     if let Ok(dir) = downloads_dir(app) {
         let _ = std::fs::remove_dir_all(dir);
+    }
+    // One that crashed can have had this one's number.
+    clear_found_art(app);
+    if let Ok(dir) = all_found_art_dir(app) {
+        find::clear_left_behind(&dir, SystemTime::now());
     }
 }
 

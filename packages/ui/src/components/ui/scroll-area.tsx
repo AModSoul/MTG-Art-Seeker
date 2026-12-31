@@ -45,7 +45,8 @@ export function ScrollArea({
  * desktop app runs in on macOS and Linux, doesn't do that by itself. Then it's a region if it
  * has a `label`, and a group otherwise, rather than the presentational element it is when
  * there's nothing to scroll. The other axis is ignored: a fraction of a pixel's rounding can
- * make it overflow.
+ * make it overflow. A dialog doesn't start there: until it's measured it takes focus too, and
+ * would lose it straight after, leaving the dialog open with nothing in it focused.
  */
 function Viewport({
   ref,
@@ -63,6 +64,7 @@ function Viewport({
   return (
     <ChakraScrollArea.Viewport
       ref={ref}
+      data-no-autofocus
       focusRing="inside"
       {...(scrolls && { tabIndex: 0, role: label ? "region" : "group", "aria-label": label })}
       {...props}

@@ -6,16 +6,23 @@ use std::{
     path::Path,
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::http::ImageKind;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ImageSize {
     pub width: u32,
     pub height: u32,
+}
+
+impl ImageSize {
+    /// The width over the height.
+    pub fn aspect(self) -> f32 {
+        self.width as f32 / self.height.max(1) as f32
+    }
 }
 
 /// The size of the image at `path`, or `None` if its header can't be read.

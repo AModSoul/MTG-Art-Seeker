@@ -5,6 +5,7 @@ import appIcon from "../../src-tauri/icons/128x128.png";
 import { windowFrame } from "@/appWindow";
 import { DiscordButton } from "@/components/DiscordButton";
 import { SettingsDrawer } from "@/components/SettingsDrawer";
+import { ThemedButton } from "@/components/ThemedButton";
 import { UpdateButton } from "@/components/UpdateButton";
 import { HEADER_BUTTON, HEADER_HEIGHT, headerProps } from "@/layout";
 import { WindowControls } from "@/components/WindowControls";
@@ -59,6 +60,7 @@ export function AppHeader() {
           would hand its size to the settings drawer's buttons too, which render inside it. */}
       <HStack gap="2" pe="4">
         <UpdateButton />
+        <ThemedButton />
         <DiscordButton />
         <ColorModeButton {...HEADER_BUTTON} />
         <SettingsDrawer />
